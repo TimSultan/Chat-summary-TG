@@ -638,7 +638,12 @@ class TripoWebClient:
             return task_id
 
     async def status(self, task_id: str) -> dict:
-        return await self._post({"provider": "tripo", "action": "status", "taskId": task_id}, timeout=30)
+        # store=False: the web app would otherwise copy every finished model onto its own
+        # volume (billed by size). The bot downloads the model at once and sends it on, so a
+        # lasting link is never needed; Tripo's own link is fine for those few seconds.
+        return await self._post(
+            {"provider": "tripo", "action": "status", "taskId": task_id, "store": False}, timeout=30
+        )
 
     async def download(self, url: str, path: Path, limit: int = MODEL_DOWNLOAD_LIMIT) -> int:
         """Stream a Tripo file to disk. Returns its size."""
