@@ -62,12 +62,15 @@ def main_view(
     can_manage_badges: bool = False,
     can_open_admin_panel: bool = False,
     show_quests: bool = False,
+    show_shop: bool = True,
 ) -> tuple[str, dict]:
     """The landing screen: a compact identity card plus the section buttons. The level,
     rank and coins all come from the same all-time `xp`, exactly as in /stat.
 
     `show_quests` adds the painting-quest board (the bot passes it whenever the quest
-    modules are loaded): with the game switched off this is the only way into it."""
+    modules are loaded): with the game switched off this is the only way into it.
+    `show_shop=False` (the shop switched off) leaves out Магазин and Титул, which buys a
+    title in it."""
     level = stats.chat_level(xp)
     bar = stats.progress_bar(stats.chat_level_progress(xp))
     coins = economy.balance(entry, user.user_id, xp)
@@ -86,20 +89,20 @@ def main_view(
     if freezes:
         lines.append(f"❄️ Заморозок в запасе: {freezes}")
 
-    rows = [
-        [
-            {"text": "📊 Статистика", "callback_data": callback_data(user.user_id, "stats")},
-            {"text": "🏪 Магазин", "callback_data": callback_data(user.user_id, "shop")},
-        ],
-        [
-            {"text": "🎨 Мои работы", "callback_data": callback_data(user.user_id, "works")},
-            {"text": "🏅 Значки", "callback_data": callback_data(user.user_id, "badges")},
-        ],
-        [{"text": "✏️ Титул", "callback_data": callback_data(user.user_id, "title")}],
+    sections = [{"text": "📊 Статистика", "callback_data": callback_data(user.user_id, "stats")}]
+    if show_shop:
+        sections.append({"text": "🏪 Магазин", "callback_data": callback_data(user.user_id, "shop")})
+    sections += [
+        {"text": "🎨 Мои работы", "callback_data": callback_data(user.user_id, "works")},
+        {"text": "🏅 Значки", "callback_data": callback_data(user.user_id, "badges")},
     ]
     if show_quests:
         # The pet menu's callback, spelled out: that menu owns the quest board.
-        rows.insert(2, [{"text": "🎯 Квесты на покрас", "callback_data": f"pet:{user.user_id}:quests:paint"}])
+        sections.append({"text": "🎯 Квесты на покрас", "callback_data": f"pet:{user.user_id}:quests:paint"})
+    if show_shop:
+        sections.append({"text": "✏️ Титул", "callback_data": callback_data(user.user_id, "title")})
+    # Two per row; a lone last button gets the row to itself.
+    rows = [sections[i:i + 2] for i in range(0, len(sections), 2)]
     # Only drawn for somebody an administrator delegated with /badgeadmin (or a hardcoded
     # delegate). The button is NOT the permission check -- handle_cabinet_callback
     # re-verifies before acting, so a menu left open after a revoke cannot still act.

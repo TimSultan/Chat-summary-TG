@@ -35,14 +35,18 @@ _FACTS = (
     " 'open': bot_listener.game_open(),"
     " 'available': bot_listener.game_available(),"
     " 'pets': bot_listener.pets is not None,"
-    " 'pets_ui': bot_listener.pets_ui is not None}))"
+    " 'pets_ui': bot_listener.pets_ui is not None,"
+    " 'shop': bot_listener.shop_open(),"
+    " 'seabattle_open': bot_listener.seabattle_open(),"
+    " 'seabattle_module': 'seabattle' in sys.modules}))"
 )
 
 
 def _start_fresh_process(flag: str | None) -> subprocess.Popen:
     """Import the bot with GAME_ENABLED set to `flag` (or removed, for None) and print
     _FACTS. A fresh interpreter because a module cannot be un-imported."""
-    lines = ["import os, sys"]
+    lines = ["import os, sys", "os.environ.pop('SHOP_ENABLED', None)",
+             "os.environ.pop('SEABATTLE_ENABLED', None)"]
     if flag is None:
         lines.append("os.environ.pop('GAME_ENABLED', None)")
     else:
@@ -95,6 +99,16 @@ class ImportTests(unittest.TestCase):
         facts = self._facts("0")
         self.assertIs(facts["enabled"], False)
         self.assertIs(facts["open"], False)
+
+    def test_the_shop_and_sea_battle_close_with_the_game(self):
+        """Closed, sea battle is not even imported: a switched-off board costs nothing."""
+        closed = self._facts("0")
+        self.assertEqual((closed["shop"], closed["seabattle_open"], closed["seabattle_module"]),
+                         (False, False, False))
+        for flag in ("1", None):
+            opened = self._facts(flag)
+            self.assertEqual((opened["shop"], opened["seabattle_open"], opened["seabattle_module"]),
+                             (True, True, True))
 
     def test_quests_still_have_the_modules_they_need(self):
         """`quests` imports `pets`, and review draws `pets_ui` screens. Closing the game
@@ -313,6 +327,15 @@ class ClosedGameMenuTests(unittest.TestCase):
         self.assertEqual(private, {"quests", "cabinet", "stat", "works", "top", "shop",
                                    "tree", "vote", "hall"})
 
+    def test_the_command_menu_drops_the_shop_and_sea_battle_when_they_are_off(self):
+        for commands in (bot_listener.PRIVATE_CHAT_COMMANDS, bot_listener.GROUP_CHAT_COMMANDS):
+            shown = {c["command"] for c in bot_listener.bot_menu_commands(commands, False, False, False)}
+            self.assertFalse(shown & {"shop", "seabattle", "arena", "pet", "duel", "testfight"})
+            self.assertIn("quests", shown)
+        group = {c["command"] for c in bot_listener.bot_menu_commands(
+            bot_listener.GROUP_CHAT_COMMANDS, False, False, False)}
+        self.assertEqual(group, {"quests", "stat", "works", "top", "tree", "vote", "hall"})
+
     def test_the_registered_menu_follows_the_switch(self):
         import asyncio
 
@@ -322,10 +345,14 @@ class ClosedGameMenuTests(unittest.TestCase):
             async def set_my_commands(self, commands, scope=None):
                 registered[scope["type"]] = {c["command"] for c in commands}
 
-        with patch.object(bot_listener, "GAME_ENABLED", False):
+        with patch.object(bot_listener, "GAME_ENABLED", False), \
+                patch.object(bot_listener, "SHOP_ENABLED", False), \
+                patch.object(bot_listener, "SEABATTLE_ENABLED", False):
             asyncio.run(bot_listener.register_bot_menu(Api(), log=lambda *a: None))
         self.assertNotIn("arena", registered["all_private_chats"])
+        self.assertNotIn("shop", registered["all_private_chats"])
         self.assertNotIn("duel", registered["all_group_chats"])
+        self.assertNotIn("seabattle", registered["all_group_chats"])
         self.assertIn("quests", registered["all_group_chats"])
 
     def test_the_admin_panel_hides_the_game_section(self):
@@ -346,6 +373,28 @@ class ClosedGameMenuTests(unittest.TestCase):
         self.assertNotIn(("77", "quests", "paint"), self._actions(plain))
         _, keyboard = cabinet.main_view("chat", user, 0, 1, 1, 0, show_quests=True)
         self.assertIn(("77", "quests", "paint"), self._actions(keyboard))
+
+    def test_the_cabinet_without_the_shop_has_no_shop_or_title(self):
+        import cabinet
+        import stats
+
+        user = stats.UserStats(user_id="77", username="anya", display_name="Аня")
+        _, keyboard = cabinet.main_view("chat", user, 0, 1, 1, 0, show_quests=True, show_shop=False)
+        actions = {cabinet.parse_callback(b["callback_data"])[1]
+                   for b in self._buttons(keyboard) if cabinet.parse_callback(b["callback_data"])}
+        self.assertEqual(actions, {"stats", "works", "badges", "main"})
+        self.assertIn(("77", "quests", "paint"), self._actions(keyboard))
+        self.assertTrue(all(len(row) <= 2 for row in keyboard["inline_keyboard"]))
+
+    def test_shop_and_sea_battle_are_not_routed_when_off(self):
+        source = inspect.getsource(bot_listener._handle_update) if hasattr(bot_listener, "_handle_update") else inspect.getsource(bot_listener)
+        self.assertIn("if seabattle_open() and any(", source)
+        self.assertIn('startswith(f"{SEABATTLE_CALLBACK_PREFIX_LITERAL}:") and seabattle_open()', source)
+        self.assertIn("if cfg.stats_enabled and shop_open() and text_lower.startswith(SHOP_COMMANDS)", source)
+        with patch.object(bot_listener, "SEABATTLE_ENABLED", False):
+            self.assertFalse(bot_listener.seabattle_open())
+        with patch.object(bot_listener, "SHOP_ENABLED", False):
+            self.assertFalse(bot_listener.shop_open())
 
     def test_closed_quest_board_shows_only_painting_and_real_tabs_and_goes_back_to_the_cabinet(self):
         import cabinet
