@@ -1,8 +1,11 @@
 FROM python:3.12-slim
 
+# MALLOC_ARENA_MAX=2: glibc otherwise gives each worker thread its own heap arena and keeps
+# its freed pages, so memory only ever grows (memory_trim.py returns the rest).
 ENV TZ=Europe/Moscow \
     APP_TIMEZONE=Europe/Moscow \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    MALLOC_ARENA_MAX=2
 
 WORKDIR /app
 
