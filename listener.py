@@ -36,6 +36,7 @@ from telethon.tl.types import ReactionEmoji, UpdateMessageReactions
 
 import history
 import economy
+import memory_trim
 import pets
 import quests
 import stats
@@ -1682,6 +1683,8 @@ async def _supervise(name: str, start, log=print) -> None:
 async def main():
     cfg = load_config()
     tz = resolve_tz(None)
+    # Returns memory freed after heavy work to the OS; Railway bills resident memory.
+    memory_trim.start()
 
     # Diagnostic only -- never prints the secret itself, just whether the process
     # actually received it, to distinguish "not set on this host" from "set but wrong"
