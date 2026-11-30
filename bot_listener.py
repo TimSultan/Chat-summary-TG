@@ -777,6 +777,17 @@ GROUP_CHAT_COMMANDS = (
     {"command": "seabattle", "description": "Морской бой: вызвать соперника"},
 )
 
+# Commands that only open the pet game. Left out of the ☰ lists while it is switched off
+# (GAME_ENABLED=0): a menu entry that answers "closed" is clutter. /quests stays.
+GAME_ONLY_COMMANDS = frozenset({"arena", "testfight", "pet", "duel"})
+
+
+def bot_menu_commands(commands, open_game: bool | None = None) -> list[dict]:
+    """`commands` as the ☰ menu should list them right now."""
+    open_game = game_open() if open_game is None else open_game
+    return [c for c in commands if open_game or c["command"] not in GAME_ONLY_COMMANDS]
+
+
 # An unhandled DM gets the menu back instead of silence -- see maybe_send_menu. The
 # cooldown only stops a burst of messages producing a wall of identical menus; set it to
 # 0 to answer literally every message.
@@ -4015,10 +4026,10 @@ async def handle_admin_command(
     try:
         await api.send_message(
             dm_chat_id,
-            admin_menu.menu_text(),
+            admin_menu.menu_text(game_open()),
             reply_to_message_id=reply_to,
             parse_mode="HTML",
-            reply_markup=admin_menu.menu_keyboard(),
+            reply_markup=admin_menu.menu_keyboard(game_open()),
         )
     except Exception:
         log(f"[bot_listener] failed to open the admin panel:\n{traceback.format_exc()}")
@@ -4222,15 +4233,15 @@ async def handle_admin_callback(
         return
 
     if step == "menu":
-        await redraw(admin_menu.menu_text(), admin_menu.menu_keyboard(), "HTML")
+        await redraw(admin_menu.menu_text(game_open()), admin_menu.menu_keyboard(game_open()), "HTML")
         return
     if step == "open":
         # «🛠 Админка» on the /vote panel or in the cabinet: the panel as a new message,
         # leaving the screen the button sat on where it was.
         try:
             await api.send_message(
-                chat_id, admin_menu.menu_text(), reply_to_message_id=message_id,
-                parse_mode="HTML", reply_markup=admin_menu.menu_keyboard(),
+                chat_id, admin_menu.menu_text(game_open()), reply_to_message_id=message_id,
+                parse_mode="HTML", reply_markup=admin_menu.menu_keyboard(game_open()),
             )
         except Exception:
             log(f"[bot_listener] failed to open the admin panel:\n{traceback.format_exc()}")
@@ -4238,7 +4249,7 @@ async def handle_admin_callback(
 
     item = admin_menu.action(action_id)
     if item is None:
-        await redraw(admin_menu.menu_text(), admin_menu.menu_keyboard(), "HTML")
+        await redraw(admin_menu.menu_text(game_open()), admin_menu.menu_keyboard(game_open()), "HTML")
         return
 
     if step == "run" and item["kind"] == "confirm":
@@ -4278,7 +4289,7 @@ async def handle_admin_callback(
     if step == "go":
         # A confirmed action leaves the confirmation screen behind; the panel is what the
         # administrator wants back, not the question they have already answered.
-        await redraw(admin_menu.menu_text(), admin_menu.menu_keyboard(), "HTML")
+        await redraw(admin_menu.menu_text(game_open()), admin_menu.menu_keyboard(game_open()), "HTML")
 
 
 async def handle_admin_text_input(
@@ -4898,7 +4909,8 @@ async def _render_cabinet_section(
         entry, user, xp, rank, total, streak,
         can_manage_badges=_shows_badge_admin_button(entry, user.user_id, user.username),
         can_open_admin_panel=_shows_admin_panel_button(user.user_id, user.username),
-    )
+        show_quests=game_available(),
+)
 
 
 async def _cabinet_buy(
@@ -5071,7 +5083,8 @@ async def maybe_send_menu(
                     entry, user, xp, rank, total, streak,
                     can_manage_badges=_shows_badge_admin_button(entry, user.user_id, user.username),
                     can_open_admin_panel=_shows_admin_panel_button(user.user_id, user.username),
-                )
+                    show_quests=game_available(),
+)
         await api.send_message(
             chat_id, text, reply_to_message_id=message.get("message_id"),
             reply_markup=keyboard, parse_mode="HTML",
@@ -5128,8 +5141,8 @@ async def register_bot_menu(api: TelegramBotAPI, log=print) -> None:
     """Publish the ☰ Menu command lists once at startup. Best-effort: the bot works
     without a menu, so a transient failure here must not stop it from starting."""
     for scope, commands in (
-        ({"type": "all_private_chats"}, list(PRIVATE_CHAT_COMMANDS)),
-        ({"type": "all_group_chats"}, list(GROUP_CHAT_COMMANDS)),
+        ({"type": "all_private_chats"}, bot_menu_commands(PRIVATE_CHAT_COMMANDS)),
+        ({"type": "all_group_chats"}, bot_menu_commands(GROUP_CHAT_COMMANDS)),
     ):
         try:
             await api.set_my_commands(commands, scope=scope)
@@ -5169,7 +5182,8 @@ async def handle_cabinet_command(
         entry, user, xp, rank, total, streak,
         can_manage_badges=_shows_badge_admin_button(entry, user.user_id, user.username),
         can_open_admin_panel=_shows_admin_panel_button(user.user_id, user.username),
-    )
+        show_quests=game_available(),
+)
     await api.send_message(
         chat_id, text, reply_to_message_id=reply_to, reply_markup=keyboard, parse_mode="HTML"
     )
@@ -11141,8 +11155,11 @@ async def handle_quests_command(
     private-chat only. The group gets a pointer and a deep link (?start=quests) instead.
     No stats lookup is needed -- the board is keyed on the Telegram id alone -- so this
     opens without the Telethon round trip /arena pays.
+
+    Stays open with the game switched off (GAME_ENABLED=0): painting quests are not the
+    game. Only missing quest modules refuse it.
     """
-    if await _decline_game_command(api, message, log=log):
+    if not game_available() and await _decline_game_command(api, message, log=log):
         return
     chat = message["chat"]
     chat_id = chat["id"]
@@ -11176,6 +11193,7 @@ async def handle_quests_command(
     try:
         rendered = pets_ui.quests_view(
             entry, str(actor.get("id")), "paint", webapp_url=_pets_page_url(cfg),
+            game_open=game_open(),
         )
     except Exception:
         log(f"[pets] /quests failed:\n{traceback.format_exc()}")
@@ -11534,6 +11552,12 @@ QUEST_MODERATION_ACTIONS = frozenset({
     "noop",
 })
 
+# The painter's side of the same quests, which also stays open with the game switched off:
+# the board (painting and real-life tabs only -- see pets_ui.quest_kinds), a quest's brief,
+# the finished list and the reroll. The cabinet's «🎯 Квесты на покрас» button opens it.
+QUEST_PLAYER_ACTIONS = frozenset({"quests", "questdetail", "questsdone", "questreroll"})
+OPEN_WITHOUT_GAME_ACTIONS = QUEST_MODERATION_ACTIONS | QUEST_PLAYER_ACTIONS
+
 PAUSE_SAFE_PET_ACTIONS = frozenset({
     "main", "info", "noop", "pet", "bag", "bagitems", "cage", "farm", "train", "fight",
     "history", "mail", "updates", "leaderboard", "slot", "shopslot", "skills", "skillpick",
@@ -11614,7 +11638,7 @@ async def handle_pets_callback(
     # in this same menu and is the one thing GAME_ENABLED=0 is meant to keep (see
     # QUEST_MODERATION_ACTIONS). A no-op while the game is open.
     if (
-        action not in QUEST_MODERATION_ACTIONS
+        action not in OPEN_WITHOUT_GAME_ACTIONS
         and await _decline_game_callback(api, callback, log=log)
     ):
         return
@@ -11692,7 +11716,13 @@ async def handle_pets_callback(
         )
         return
     user_id = user.user_id
-    if action not in PET_ACTIONS_ALLOWED_IN_A_RUN and pets.is_in_dungeon(entry, user_id):
+    # A run left open when the game was switched off must not pull a painter into the
+    # dungeon screen on their way to the quest board.
+    if (
+        game_open()
+        and action not in PET_ACTIONS_ALLOWED_IN_A_RUN
+        and pets.is_in_dungeon(entry, user_id)
+    ):
         await _pets_toast_and_redraw(
             api, chat_id, message_id,
             "В подземелье можно менять снаряжение и свитки, зачаровывать оружие. "
@@ -12051,11 +12081,13 @@ async def handle_pets_callback(
             return
         if action == "questreroll":
             raw_kind, _separator, _code = str(argument or "").partition(":")
-            kind = raw_kind if raw_kind in {"paint", "real", "rune", "gear"} else "paint"
+            kind = pets_ui.quest_kind(raw_kind, game_open())
             ok, note = quests.reroll(entry, user_id, kind=kind)
             await _pets_toast_and_redraw(
                 api, chat_id, message_id, note,
-                pets_ui.quests_view(entry, user_id, kind, webapp_url=pets_webapp_url), log,
+                pets_ui.quests_view(
+                    entry, user_id, kind, webapp_url=pets_webapp_url, game_open=game_open(),
+                ), log,
             )
             return
         if action == "farmticket":
@@ -12569,17 +12601,16 @@ async def handle_pets_callback(
             "ccombos": lambda: pets_ui.casino_combinations_view(user_id, argument),
             "cpokerstyles": lambda: pets_ui.casino_poker_styles_view(user_id),
             "quests": lambda: pets_ui.quests_view(
-                entry, user_id,
-                argument if argument in {"paint", "real", "rune", "gear"} else "paint",
-                webapp_url=pets_webapp_url,
+                entry, user_id, pets_ui.quest_kind(argument, game_open()),
+                webapp_url=pets_webapp_url, game_open=game_open(),
             ),
             "questdetail": lambda: pets_ui.quest_detail_view(
                 entry, user_id, *(str(argument or "paint:").split(":", 1)),
-                webapp_url=pets_webapp_url,
+                webapp_url=pets_webapp_url, game_open=game_open(),
             ),
             "questsdone": lambda: pets_ui.quests_done_view(
                 entry, user_id, int(argument) if argument.isdigit() else 1,
-                webapp_url=pets_webapp_url,
+                webapp_url=pets_webapp_url, game_open=game_open(),
             ),
             "dailybonus": lambda: pets_ui.daily_bonus_view(entry, user_id, xp),
             "bagitems": lambda: pets_ui.bag_items_view(

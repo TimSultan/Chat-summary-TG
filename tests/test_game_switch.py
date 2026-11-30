@@ -276,7 +276,136 @@ class WiringTests(unittest.TestCase):
         # Reversing these two is exactly how closing the game would close quest review.
         source = inspect.getsource(bot_listener.handle_pets_callback)
         self.assertIn("if not game_available() and await _decline_game_callback", source)
-        self.assertIn("action not in QUEST_MODERATION_ACTIONS", source)
+        self.assertIn("action not in OPEN_WITHOUT_GAME_ACTIONS", source)
+        self.assertLessEqual(bot_listener.QUEST_MODERATION_ACTIONS, bot_listener.OPEN_WITHOUT_GAME_ACTIONS)
+
+
+class ClosedGameMenuTests(unittest.TestCase):
+    """With GAME_ENABLED=0 no menu offers the game, and painting quests stay reachable."""
+
+    def setUp(self):
+        import tempfile
+
+        self._temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temporary.cleanup)
+        patcher = patch("stats._stats_dir", return_value=Path(self._temporary.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def _buttons(keyboard):
+        return [b for row in keyboard["inline_keyboard"] for b in row]
+
+    def _actions(self, keyboard):
+        return [pets_ui.parse_callback(b["callback_data"]) for b in self._buttons(keyboard)
+                if pets_ui.parse_callback(b.get("callback_data", ""))]
+
+    def test_the_command_menu_drops_the_game_and_keeps_quests(self):
+        for commands in (bot_listener.PRIVATE_CHAT_COMMANDS, bot_listener.GROUP_CHAT_COMMANDS):
+            closed = {c["command"] for c in bot_listener.bot_menu_commands(commands, False)}
+            self.assertFalse(closed & {"arena", "testfight", "pet", "duel"})
+            self.assertIn("quests", closed)
+            self.assertIn("vote", closed)
+            opened = [c["command"] for c in bot_listener.bot_menu_commands(commands, True)]
+            self.assertEqual(opened, [c["command"] for c in commands])
+        private = {c["command"] for c in bot_listener.bot_menu_commands(
+            bot_listener.PRIVATE_CHAT_COMMANDS, False)}
+        self.assertEqual(private, {"quests", "cabinet", "stat", "works", "top", "shop",
+                                   "tree", "vote", "hall"})
+
+    def test_the_registered_menu_follows_the_switch(self):
+        import asyncio
+
+        registered = {}
+
+        class Api:
+            async def set_my_commands(self, commands, scope=None):
+                registered[scope["type"]] = {c["command"] for c in commands}
+
+        with patch.object(bot_listener, "GAME_ENABLED", False):
+            asyncio.run(bot_listener.register_bot_menu(Api(), log=lambda *a: None))
+        self.assertNotIn("arena", registered["all_private_chats"])
+        self.assertNotIn("duel", registered["all_group_chats"])
+        self.assertIn("quests", registered["all_group_chats"])
+
+    def test_the_admin_panel_hides_the_game_section(self):
+        import admin_menu
+
+        closed = [b["text"] for b in self._buttons(admin_menu.menu_keyboard(False))]
+        self.assertNotIn("📰 Новости арены", closed)
+        self.assertNotIn("/arenanews", admin_menu.menu_text(False))
+        self.assertIn("🗳 Голосование", closed)
+        self.assertIn("📰 Новости арены", [b["text"] for b in self._buttons(admin_menu.menu_keyboard())])
+
+    def test_the_cabinet_opens_the_painting_quests(self):
+        import cabinet
+        import stats
+
+        user = stats.UserStats(user_id="77", username="anya", display_name="Аня")
+        _, plain = cabinet.main_view("chat", user, 0, 1, 1, 0)
+        self.assertNotIn(("77", "quests", "paint"), self._actions(plain))
+        _, keyboard = cabinet.main_view("chat", user, 0, 1, 1, 0, show_quests=True)
+        self.assertIn(("77", "quests", "paint"), self._actions(keyboard))
+
+    def test_closed_quest_board_shows_only_painting_and_real_tabs_and_goes_back_to_the_cabinet(self):
+        import cabinet
+
+        text, keyboard = pets_ui.quests_view("chat", "77", "paint", game_open=False)
+        self.assertIn("Квесты на покрас", text)
+        tabs = {argument for _, action, argument in self._actions(keyboard) if action == "quests"}
+        self.assertEqual(tabs, {"real"})
+        self.assertNotIn(("77", "main", ""), self._actions(keyboard))
+        back = self._buttons(keyboard)[-1]
+        self.assertEqual(cabinet.parse_callback(back["callback_data"])[1], "main")
+        # A game tab asked for anyway falls back to the painting quests.
+        gear_text, _ = pets_ui.quests_view("chat", "77", "gear", game_open=False)
+        self.assertIn("Квесты на покрас", gear_text)
+        # Open game: every tab and the arena menu, as before.
+        _, open_keyboard = pets_ui.quests_view("chat", "77", "paint")
+        open_tabs = {argument for _, action, argument in self._actions(open_keyboard) if action == "quests"}
+        self.assertEqual(open_tabs, {"real", "rune", "gear"})
+        self.assertIn(("77", "main", ""), self._actions(open_keyboard))
+
+    def test_closed_quest_brief_promises_coins_only(self):
+        _, keyboard = pets_ui.quests_view("chat", "77", "paint", game_open=False)
+        code = next(argument for _, action, argument in self._actions(keyboard)
+                    if action == "questdetail").split(":", 1)[1]
+        text, _ = pets_ui.quest_detail_view("chat", "77", "paint", code, game_open=False)
+        reward = next(line for line in text.splitlines() if line.startswith("<b>Награда:</b>"))
+        self.assertIn("🪙", reward)
+        self.assertNotIn("опыта", reward)
+        self.assertNotIn("%", reward)
+        open_text, _ = pets_ui.quest_detail_view("chat", "77", "paint", code)
+        self.assertIn("опыта", open_text)
+
+    def test_quest_buttons_answer_while_the_game_is_closed(self):
+        self.assertLessEqual({"quests", "questdetail", "questsdone", "questreroll"},
+                             bot_listener.OPEN_WITHOUT_GAME_ACTIONS)
+        self.assertNotIn("main", bot_listener.OPEN_WITHOUT_GAME_ACTIONS)
+        self.assertNotIn("dungeon", bot_listener.OPEN_WITHOUT_GAME_ACTIONS)
+
+    def test_quests_command_opens_the_board_while_the_game_is_closed(self):
+        import asyncio
+
+        sent = []
+
+        class Api:
+            async def send_message(self, chat_id, text, reply_to_message_id=None,
+                                   reply_markup=None, parse_mode=None, **kwargs):
+                sent.append((text, reply_markup))
+                return {"message_id": 9}
+
+        cfg = type("Cfg", (), {"webapp_public_url": None})()
+        message = {"chat": {"id": 77, "type": "private"}, "message_id": 5,
+                   "from": {"id": 77, "first_name": "Аня"}}
+        with patch.object(bot_listener, "GAME_ENABLED", False):
+            asyncio.run(bot_listener.handle_quests_command(
+                Api(), cfg, message, "chat", "bot", set(), log=lambda *a: None))
+        self.assertEqual(len(sent), 1)
+        text, markup = sent[0]
+        self.assertNotEqual(text, bot_listener.GAME_CLOSED_NOTICE)
+        self.assertIn("Квесты на покрас", text)
+        self.assertNotIn("rune", {a for _, action, a in self._actions(markup) if action == "quests"})
 
 
 if __name__ == "__main__":

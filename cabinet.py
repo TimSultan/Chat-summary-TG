@@ -61,9 +61,13 @@ def main_view(
     entry: str, user: stats.UserStats, xp: int, rank: int, total: int, streak: int,
     can_manage_badges: bool = False,
     can_open_admin_panel: bool = False,
+    show_quests: bool = False,
 ) -> tuple[str, dict]:
     """The landing screen: a compact identity card plus the section buttons. The level,
-    rank and coins all come from the same all-time `xp`, exactly as in /stat."""
+    rank and coins all come from the same all-time `xp`, exactly as in /stat.
+
+    `show_quests` adds the painting-quest board (the bot passes it whenever the quest
+    modules are loaded): with the game switched off this is the only way into it."""
     level = stats.chat_level(xp)
     bar = stats.progress_bar(stats.chat_level_progress(xp))
     coins = economy.balance(entry, user.user_id, xp)
@@ -93,6 +97,9 @@ def main_view(
         ],
         [{"text": "✏️ Титул", "callback_data": callback_data(user.user_id, "title")}],
     ]
+    if show_quests:
+        # The pet menu's callback, spelled out: that menu owns the quest board.
+        rows.insert(2, [{"text": "🎯 Квесты на покрас", "callback_data": f"pet:{user.user_id}:quests:paint"}])
     # Only drawn for somebody an administrator delegated with /badgeadmin (or a hardcoded
     # delegate). The button is NOT the permission check -- handle_cabinet_callback
     # re-verifies before acting, so a menu left open after a revoke cannot still act.

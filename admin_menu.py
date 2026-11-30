@@ -236,6 +236,13 @@ ACTIONS = (
 )
 
 ACTIONS_BY_ID = {action["id"]: action for action in ACTIONS}
+# Sections that belong to the pet game: hidden from the panel while it is switched off
+# (GAME_ENABLED=0). Their commands refuse with the closed notice anyway.
+GAME_SECTIONS = frozenset({"Игра"})
+
+
+def visible_actions(game_open: bool = True) -> tuple:
+    return tuple(item for item in ACTIONS if game_open or item["section"] not in GAME_SECTIONS)
 
 
 def action(action_id: str) -> dict | None:
@@ -261,7 +268,7 @@ def parse_callback(data: str) -> tuple[str, str] | None:
     return parts[1], parts[2] if len(parts) > 2 else ""
 
 
-def menu_text() -> str:
+def menu_text(game_open: bool = True) -> str:
     """The panel, with its legend.
 
     The legend names every command in full rather than only labelling the buttons: these
@@ -275,7 +282,7 @@ def menu_text() -> str:
         "что и текстом — панель нужна только чтобы их не помнить.",
     ]
     section = None
-    for item in ACTIONS:
+    for item in visible_actions(game_open):
         if item["section"] != section:
             section = item["section"]
             lines.append("")
@@ -284,13 +291,13 @@ def menu_text() -> str:
     return "\n".join(lines)
 
 
-def menu_keyboard() -> dict:
+def menu_keyboard(game_open: bool = True) -> dict:
     """Two buttons per row, in the legend's order, never splitting a section across the
     boundary -- the rows and the paragraphs above them have to line up or the legend is
     just a wall of text next to an unrelated grid."""
     rows: list[list[dict]] = []
     section = None
-    for item in ACTIONS:
+    for item in visible_actions(game_open):
         button = {"text": item["label"], "callback_data": callback_data("run", item["id"])}
         if item["section"] != section or not rows or len(rows[-1]) == 2:
             section = item["section"]
