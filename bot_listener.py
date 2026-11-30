@@ -165,6 +165,11 @@ def _env_flag(name: str, default: bool) -> bool:
 # obvious reason why. Closing the game is one variable on the host, where every other
 # operational choice this bot makes already lives.
 GAME_ENABLED = _env_flag("GAME_ENABLED", True)
+# The coin shop (/shop, /buy, /coins and the cabinet's Магазин and Титул) and Морской бой
+# (/seabattle) close with the game unless set on their own. Closed, the shop's commands
+# and buttons are not routed at all, and seabattle is not even imported.
+SHOP_ENABLED = _env_flag("SHOP_ENABLED", GAME_ENABLED)
+SEABATTLE_ENABLED = _env_flag("SEABATTLE_ENABLED", GAME_ENABLED)
 try:
     import pets
     import pets_combat
@@ -206,7 +211,10 @@ except Exception:  # noqa: BLE001
     HALL_IMPORT_ERROR = traceback.format_exc()
     hall_of_fame = hall_web = vote_monthly = None
 try:
-    import seabattle
+    if SEABATTLE_ENABLED:
+        import seabattle
+    else:
+        seabattle = None  # switched off: nothing of it loaded, routed or kept in memory
 except Exception:  # noqa: BLE001
     SEABATTLE_IMPORT_ERROR = traceback.format_exc()
     seabattle = None
@@ -257,6 +265,17 @@ def hall_available() -> bool:
 def seabattle_available() -> bool:
     """The same for Морской бой (/seabattle)."""
     return SEABATTLE_IMPORT_ERROR is None
+
+
+def seabattle_open() -> bool:
+    """Морской бой is switched on and loaded. False: /seabattle and its buttons are not
+    routed at all, so a switched-off board costs nothing."""
+    return SEABATTLE_ENABLED and seabattle_available() and seabattle is not None
+
+
+def shop_open() -> bool:
+    """The coin shop is switched on (SHOP_ENABLED, which follows GAME_ENABLED)."""
+    return SHOP_ENABLED
 
 
 GAME_UNAVAILABLE_NOTICE = (
@@ -776,6 +795,27 @@ GROUP_CHAT_COMMANDS = (
     {"command": "duel", "description": "Вызвать существо на дуэль"},
     {"command": "seabattle", "description": "Морской бой: вызвать соперника"},
 )
+
+# Commands that only open the pet game. Left out of the ☰ lists while it is switched off
+# (GAME_ENABLED=0): a menu entry that answers "closed" is clutter. /quests stays.
+GAME_ONLY_COMMANDS = frozenset({"arena", "testfight", "pet", "duel"})
+
+
+def bot_menu_commands(
+    commands, open_game: bool | None = None, open_shop: bool | None = None,
+    open_seabattle: bool | None = None,
+) -> list[dict]:
+    """`commands` as the ☰ menu should list them right now: without the game, the shop
+    or Морской бой while each is switched off."""
+    hidden = set()
+    if not (game_open() if open_game is None else open_game):
+        hidden |= GAME_ONLY_COMMANDS
+    if not (shop_open() if open_shop is None else open_shop):
+        hidden.add("shop")
+    if not (seabattle_open() if open_seabattle is None else open_seabattle):
+        hidden.add("seabattle")
+    return [c for c in commands if c["command"] not in hidden]
+
 
 # An unhandled DM gets the menu back instead of silence -- see maybe_send_menu. The
 # cooldown only stops a burst of messages producing a wall of identical menus; set it to
@@ -4015,10 +4055,10 @@ async def handle_admin_command(
     try:
         await api.send_message(
             dm_chat_id,
-            admin_menu.menu_text(),
+            admin_menu.menu_text(game_open()),
             reply_to_message_id=reply_to,
             parse_mode="HTML",
-            reply_markup=admin_menu.menu_keyboard(),
+            reply_markup=admin_menu.menu_keyboard(game_open()),
         )
     except Exception:
         log(f"[bot_listener] failed to open the admin panel:\n{traceback.format_exc()}")
@@ -4222,15 +4262,15 @@ async def handle_admin_callback(
         return
 
     if step == "menu":
-        await redraw(admin_menu.menu_text(), admin_menu.menu_keyboard(), "HTML")
+        await redraw(admin_menu.menu_text(game_open()), admin_menu.menu_keyboard(game_open()), "HTML")
         return
     if step == "open":
         # «🛠 Админка» on the /vote panel or in the cabinet: the panel as a new message,
         # leaving the screen the button sat on where it was.
         try:
             await api.send_message(
-                chat_id, admin_menu.menu_text(), reply_to_message_id=message_id,
-                parse_mode="HTML", reply_markup=admin_menu.menu_keyboard(),
+                chat_id, admin_menu.menu_text(game_open()), reply_to_message_id=message_id,
+                parse_mode="HTML", reply_markup=admin_menu.menu_keyboard(game_open()),
             )
         except Exception:
             log(f"[bot_listener] failed to open the admin panel:\n{traceback.format_exc()}")
@@ -4238,7 +4278,7 @@ async def handle_admin_callback(
 
     item = admin_menu.action(action_id)
     if item is None:
-        await redraw(admin_menu.menu_text(), admin_menu.menu_keyboard(), "HTML")
+        await redraw(admin_menu.menu_text(game_open()), admin_menu.menu_keyboard(game_open()), "HTML")
         return
 
     if step == "run" and item["kind"] == "confirm":
@@ -4278,7 +4318,7 @@ async def handle_admin_callback(
     if step == "go":
         # A confirmed action leaves the confirmation screen behind; the panel is what the
         # administrator wants back, not the question they have already answered.
-        await redraw(admin_menu.menu_text(), admin_menu.menu_keyboard(), "HTML")
+        await redraw(admin_menu.menu_text(game_open()), admin_menu.menu_keyboard(game_open()), "HTML")
 
 
 async def handle_admin_text_input(
@@ -4878,7 +4918,9 @@ async def _render_cabinet_section(
         return cabinet.stats_view(
             entry, user, xp, rank, total, streak, figurines, badges(), best, workplace,
         )
-    if action == "shop":
+    # Shop screens are not drawn while the shop is switched off: an old message's button
+    # lands back on the cabinet instead.
+    if action == "shop" and shop_open():
         return cabinet.shop_view(entry, user, xp)
     if action == "works":
         figurines, best, workplace = await links()
@@ -4888,9 +4930,9 @@ async def _render_cabinet_section(
             entry, user, xp, badges(),
             chat_custom_badge_total=len(stats.list_custom_badges(entry)),
         )
-    if action == "title":
+    if action == "title" and shop_open():
         return cabinet.title_view(entry, user, xp)
-    if action == "buy":
+    if action == "buy" and shop_open():
         return await _cabinet_buy(
             api, telethon_client, cfg, entry, tz, user, xp, argument, from_user, chat_id, log=log
         )
@@ -4898,7 +4940,9 @@ async def _render_cabinet_section(
         entry, user, xp, rank, total, streak,
         can_manage_badges=_shows_badge_admin_button(entry, user.user_id, user.username),
         can_open_admin_panel=_shows_admin_panel_button(user.user_id, user.username),
-    )
+        show_quests=game_available(),
+        show_shop=shop_open(),
+)
 
 
 async def _cabinet_buy(
@@ -5071,7 +5115,9 @@ async def maybe_send_menu(
                     entry, user, xp, rank, total, streak,
                     can_manage_badges=_shows_badge_admin_button(entry, user.user_id, user.username),
                     can_open_admin_panel=_shows_admin_panel_button(user.user_id, user.username),
-                )
+                    show_quests=game_available(),
+                    show_shop=shop_open(),
+)
         await api.send_message(
             chat_id, text, reply_to_message_id=message.get("message_id"),
             reply_markup=keyboard, parse_mode="HTML",
@@ -5128,8 +5174,8 @@ async def register_bot_menu(api: TelegramBotAPI, log=print) -> None:
     """Publish the ☰ Menu command lists once at startup. Best-effort: the bot works
     without a menu, so a transient failure here must not stop it from starting."""
     for scope, commands in (
-        ({"type": "all_private_chats"}, list(PRIVATE_CHAT_COMMANDS)),
-        ({"type": "all_group_chats"}, list(GROUP_CHAT_COMMANDS)),
+        ({"type": "all_private_chats"}, bot_menu_commands(PRIVATE_CHAT_COMMANDS)),
+        ({"type": "all_group_chats"}, bot_menu_commands(GROUP_CHAT_COMMANDS)),
     ):
         try:
             await api.set_my_commands(commands, scope=scope)
@@ -5169,7 +5215,9 @@ async def handle_cabinet_command(
         entry, user, xp, rank, total, streak,
         can_manage_badges=_shows_badge_admin_button(entry, user.user_id, user.username),
         can_open_admin_panel=_shows_admin_panel_button(user.user_id, user.username),
-    )
+        show_quests=game_available(),
+        show_shop=shop_open(),
+)
     await api.send_message(
         chat_id, text, reply_to_message_id=reply_to, reply_markup=keyboard, parse_mode="HTML"
     )
@@ -5264,6 +5312,9 @@ async def handle_cabinet_callback(
                 log(f"[bot_listener] redraw after delete failed:\n{traceback.format_exc()}")
         return
 
+    if action == "title_set" and not shop_open():
+        await api.answer_callback_query(callback_id, "Магазин сейчас закрыт.")
+        return
     if action in ("title_set", "work_rename", "work_delete"):
         await api.answer_callback_query(callback_id)
         flow_id = uuid.uuid4().hex[:10]
@@ -11141,8 +11192,11 @@ async def handle_quests_command(
     private-chat only. The group gets a pointer and a deep link (?start=quests) instead.
     No stats lookup is needed -- the board is keyed on the Telegram id alone -- so this
     opens without the Telethon round trip /arena pays.
+
+    Stays open with the game switched off (GAME_ENABLED=0): painting quests are not the
+    game. Only missing quest modules refuse it.
     """
-    if await _decline_game_command(api, message, log=log):
+    if not game_available() and await _decline_game_command(api, message, log=log):
         return
     chat = message["chat"]
     chat_id = chat["id"]
@@ -11176,6 +11230,7 @@ async def handle_quests_command(
     try:
         rendered = pets_ui.quests_view(
             entry, str(actor.get("id")), "paint", webapp_url=_pets_page_url(cfg),
+            game_open=game_open(),
         )
     except Exception:
         log(f"[pets] /quests failed:\n{traceback.format_exc()}")
@@ -11534,6 +11589,12 @@ QUEST_MODERATION_ACTIONS = frozenset({
     "noop",
 })
 
+# The painter's side of the same quests, which also stays open with the game switched off:
+# the board (painting and real-life tabs only -- see pets_ui.quest_kinds), a quest's brief,
+# the finished list and the reroll. The cabinet's «🎯 Квесты на покрас» button opens it.
+QUEST_PLAYER_ACTIONS = frozenset({"quests", "questdetail", "questsdone", "questreroll"})
+OPEN_WITHOUT_GAME_ACTIONS = QUEST_MODERATION_ACTIONS | QUEST_PLAYER_ACTIONS
+
 PAUSE_SAFE_PET_ACTIONS = frozenset({
     "main", "info", "noop", "pet", "bag", "bagitems", "cage", "farm", "train", "fight",
     "history", "mail", "updates", "leaderboard", "slot", "shopslot", "skills", "skillpick",
@@ -11614,7 +11675,7 @@ async def handle_pets_callback(
     # in this same menu and is the one thing GAME_ENABLED=0 is meant to keep (see
     # QUEST_MODERATION_ACTIONS). A no-op while the game is open.
     if (
-        action not in QUEST_MODERATION_ACTIONS
+        action not in OPEN_WITHOUT_GAME_ACTIONS
         and await _decline_game_callback(api, callback, log=log)
     ):
         return
@@ -11692,7 +11753,13 @@ async def handle_pets_callback(
         )
         return
     user_id = user.user_id
-    if action not in PET_ACTIONS_ALLOWED_IN_A_RUN and pets.is_in_dungeon(entry, user_id):
+    # A run left open when the game was switched off must not pull a painter into the
+    # dungeon screen on their way to the quest board.
+    if (
+        game_open()
+        and action not in PET_ACTIONS_ALLOWED_IN_A_RUN
+        and pets.is_in_dungeon(entry, user_id)
+    ):
         await _pets_toast_and_redraw(
             api, chat_id, message_id,
             "В подземелье можно менять снаряжение и свитки, зачаровывать оружие. "
@@ -12051,11 +12118,13 @@ async def handle_pets_callback(
             return
         if action == "questreroll":
             raw_kind, _separator, _code = str(argument or "").partition(":")
-            kind = raw_kind if raw_kind in {"paint", "real", "rune", "gear"} else "paint"
+            kind = pets_ui.quest_kind(raw_kind, game_open())
             ok, note = quests.reroll(entry, user_id, kind=kind)
             await _pets_toast_and_redraw(
                 api, chat_id, message_id, note,
-                pets_ui.quests_view(entry, user_id, kind, webapp_url=pets_webapp_url), log,
+                pets_ui.quests_view(
+                    entry, user_id, kind, webapp_url=pets_webapp_url, game_open=game_open(),
+                ), log,
             )
             return
         if action == "farmticket":
@@ -12569,17 +12638,16 @@ async def handle_pets_callback(
             "ccombos": lambda: pets_ui.casino_combinations_view(user_id, argument),
             "cpokerstyles": lambda: pets_ui.casino_poker_styles_view(user_id),
             "quests": lambda: pets_ui.quests_view(
-                entry, user_id,
-                argument if argument in {"paint", "real", "rune", "gear"} else "paint",
-                webapp_url=pets_webapp_url,
+                entry, user_id, pets_ui.quest_kind(argument, game_open()),
+                webapp_url=pets_webapp_url, game_open=game_open(),
             ),
             "questdetail": lambda: pets_ui.quest_detail_view(
                 entry, user_id, *(str(argument or "paint:").split(":", 1)),
-                webapp_url=pets_webapp_url,
+                webapp_url=pets_webapp_url, game_open=game_open(),
             ),
             "questsdone": lambda: pets_ui.quests_done_view(
                 entry, user_id, int(argument) if argument.isdigit() else 1,
-                webapp_url=pets_webapp_url,
+                webapp_url=pets_webapp_url, game_open=game_open(),
             ),
             "dailybonus": lambda: pets_ui.daily_bonus_view(entry, user_id, xp),
             "bagitems": lambda: pets_ui.bag_items_view(
@@ -14627,7 +14695,7 @@ async def _dispatch_update(
             await handle_summary_share_callback(api, callback, bot_username, log=log)
         elif callback_data.startswith(f"{BAN_CALLBACK_PREFIX}:"):
             await handle_ban_callback(api, callback, log=log)
-        elif callback_data.startswith(f"{SEABATTLE_CALLBACK_PREFIX_LITERAL}:"):
+        elif callback_data.startswith(f"{SEABATTLE_CALLBACK_PREFIX_LITERAL}:") and seabattle_open():
             # Decided from memory and answered before any other call, so it stays inline:
             # one press at a time is what keeps two quick taps from firing twice.
             await handle_seabattle_callback(
@@ -15051,7 +15119,7 @@ async def _dispatch_update(
     # "/seabattle @name" -- Морской бой. Any group, tracked or not: it reads no chat data,
     # and the tracked chat is only needed to find an opponent named without an @.
     # A background task, because that lookup goes through the Telethon session.
-    if any(
+    if seabattle_open() and any(
         re.match(rf"^{re.escape(spelling)}(?:\s|$)", command_text, re.IGNORECASE)
         for spelling in SEABATTLE_COMMANDS
     ):
@@ -15068,7 +15136,7 @@ async def _dispatch_update(
     # Shop and wallet commands (see economy.py). Same chat gating as /stat: they read and
     # spend against a tracked chat's ledger, so there is nothing meaningful to answer for
     # a chat that isn't tracked.
-    if cfg.stats_enabled and text_lower.startswith(SHOP_COMMANDS):
+    if cfg.stats_enabled and shop_open() and text_lower.startswith(SHOP_COMMANDS):
         shop_entry = _stats_entry_for(chat, matched_entry, home_chat_ref)
         if shop_entry is None:
             return

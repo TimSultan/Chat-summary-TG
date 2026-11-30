@@ -1395,6 +1395,28 @@ def _quest_timer(seconds: int) -> str:
 
 
 QUEST_KINDS = ("paint", "real", "rune", "gear")
+# What is left of the board while the game is switched off (GAME_ENABLED=0): the painting
+# and real-life quests. Dungeon magic and arena gear only pay into the game.
+OPEN_WITHOUT_GAME_QUEST_KINDS = ("paint", "real")
+
+
+def quest_kinds(game_open: bool = True) -> tuple[str, ...]:
+    return QUEST_KINDS if game_open else OPEN_WITHOUT_GAME_QUEST_KINDS
+
+
+def quest_kind(kind, game_open: bool = True) -> str:
+    """`kind` when its tab is shown right now, else the painting quests."""
+    return kind if kind in quest_kinds(game_open) else "paint"
+
+
+def _quests_back_row(user_id, game_open: bool = True) -> list:
+    """Back to the arena menu, or -- with the game switched off, when that menu does not
+    answer -- back to the personal cabinet, which is where the quest button lives then."""
+    if game_open:
+        return _back_row(user_id)
+    import cabinet  # here, not at the top: cabinet is the DM menu, pets_ui only links to it
+
+    return [{"text": "◀️ Кабинет", "callback_data": cabinet.callback_data(user_id, "main")}]
 QUEST_TAB_LABELS = {
     "paint": "🎯 Три квеста на покрас",
     "real": "🌍 Квест в реале",
@@ -1424,9 +1446,13 @@ def _quests_web_row(webapp_url: str | None, view: str) -> list:
 
 def quests_view(
     entry: str, user_id, kind: str = "paint", webapp_url: str | None = None,
+    game_open: bool = True,
 ) -> tuple[str, dict]:
-    """Compact quest shelf: three readable cards and three matching buttons."""
-    kind = kind if kind in QUEST_KINDS else "paint"
+    """Compact quest shelf: three readable cards and three matching buttons.
+
+    With the game switched off (`game_open=False`) only the painting and real-life tabs are
+    offered, cards carry no game bonuses and Back leads to the cabinet."""
+    kind = quest_kind(kind, game_open)
     board = quest_board_for(entry, user_id, kind)
     cards = board.get("quests") or []
     paint = kind != "real"
@@ -1464,7 +1490,7 @@ def quests_view(
             f"\n<b>{index}. {marker} {escape(card.get('title') or 'Квест')}</b>",
             f"{quest_pips(card.get('difficulty', 1))} · {escape(subject)}",
         ])
-        benefit = _quest_benefit_text(card)
+        benefit = _quest_benefit_text(card) if game_open else ""
         if benefit:
             lines.append(f"🎁 <b>{escape(benefit)}</b>")
         buttons.append([{
@@ -1497,13 +1523,13 @@ def quests_view(
         "text": f"✅ Выполненные ({completed})",
         "callback_data": callback_data(user_id, "questsdone", "1"),
     }])
-    for other in QUEST_KINDS:
+    for other in quest_kinds(game_open):
         if other != kind:
             buttons.append([{
                 "text": QUEST_TAB_LABELS[other],
                 "callback_data": callback_data(user_id, "quests", other),
             }])
-    buttons.append(_back_row(user_id))
+    buttons.append(_quests_back_row(user_id, game_open))
     return "\n".join(lines), {"inline_keyboard": buttons}
 
 
@@ -1522,6 +1548,7 @@ def _times_word(times: int) -> str:
 
 def quests_done_view(
     entry: str, user_id, page: int = 1, webapp_url: str | None = None,
+    game_open: bool = True,
 ) -> tuple[str, dict]:
     """«Выполненные квесты»: every quest this player has finished, newest first.
 
@@ -1585,19 +1612,23 @@ def quests_done_view(
                                "callback_data": callback_data(user_id, "questsdone", str(page + 1))})
         rows_kb.append(navigation)
     rows_kb.append([{"text": "◀️ К квестам", "callback_data": callback_data(user_id, "quests", "paint")}])
-    rows_kb.append(_back_row(user_id))
+    rows_kb.append(_quests_back_row(user_id, game_open))
     return "\n".join(lines), {"inline_keyboard": rows_kb}
 
 
 def quest_detail_view(
     entry: str, user_id, kind: str, code: str, webapp_url: str | None = None,
+    game_open: bool = True,
 ) -> tuple[str, dict]:
-    """Full brief and a practical step-by-step tutorial for one selected card."""
-    kind = kind if kind in QUEST_KINDS else "paint"
+    """Full brief and a practical step-by-step tutorial for one selected card.
+
+    With the game switched off the reward is the coins alone: rubies, tickets, drops and
+    scrolls still land in the player's game store, but nothing can be done with them."""
+    kind = quest_kind(kind, game_open)
     board = quest_board_for(entry, user_id, kind)
     card = next((row for row in board.get("quests", []) if row.get("code") == code), None)
     if card is None:
-        return quests_view(entry, user_id, kind, webapp_url=webapp_url)
+        return quests_view(entry, user_id, kind, webapp_url=webapp_url, game_open=game_open)
     paint = kind != "real"
     reward = card.get("reward") or {}
     difficulty = int(card.get("difficulty", 1) or 1)
@@ -1608,7 +1639,9 @@ def quest_detail_view(
         f"{int(reward.get('scroll_pity', 0))}-м принятом квесте сложности 4–5."
         if reward.get("scroll_chance") else ""
     )
-    benefit = _quest_benefit_text(card)
+    benefit = _quest_benefit_text(card) if game_open else ""
+    if not game_open:
+        scroll_reward = ""
     specialist_paint = str(card.get("code") or "").startswith("rune_paint_")
     ticket = pets.reward_ticket()
     if specialist_paint:
@@ -1633,9 +1666,10 @@ def quest_detail_view(
         f"\n💡 <b>Подсказка:</b> {escape(card.get('hint') or '')}",
         f"\n<b>{'Как сдать' if specialist_paint else 'Как выполнить'}:</b>",
         *how_lines,
-        f"\n<b>Награда:</b> 🪙 {_money(int(reward.get('gold', 0)))} · ✨ {int(reward.get('xp', 0))} опыта · "
-        f"{ticket['icon']} {int(reward.get('tickets', 0))} {ticket['to']} · "
-        f"🎁 {round(float(reward.get('drop_chance', 0)) * 100)}%",
+        (f"\n<b>Награда:</b> 🪙 {_money(int(reward.get('gold', 0)))} · ✨ {int(reward.get('xp', 0))} опыта · "
+         f"{ticket['icon']} {int(reward.get('tickets', 0))} {ticket['to']} · "
+         f"🎁 {round(float(reward.get('drop_chance', 0)) * 100)}%"
+         if game_open else f"\n<b>Награда:</b> 🪙 {_money(int(reward.get('gold', 0)))}"),
         scroll_reward,
         (f"\n⏳ До обновления: <b>{_quest_timer(board.get('seconds_until_refresh', 0))}</b>"
          if board.get("auto_refresh") else "\n🕰 Дедлайна нет — квест останется здесь."),
