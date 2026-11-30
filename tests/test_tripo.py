@@ -676,6 +676,8 @@ class TripoBotTests(AsyncTestCase):
         statuses = [b for b in self.web.bodies if b["action"] == "status"]
         self.assertEqual(len(statuses), 2)
         self.assertTrue(all(b["tripoKey"] == "tsk_test" and b["taskId"] == TASK_ID for b in statuses))
+        # ...and asks the web app not to keep a copy: the model is sent on, never stored.
+        self.assertTrue(all(b["store"] is False for b in statuses))
 
         self.assertEqual(len(self.api.documents), 1)
         document = self.api.documents[0]
