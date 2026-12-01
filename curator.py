@@ -11,10 +11,14 @@ from datetime import datetime, timezone
 
 import hall_of_fame as hall
 import stats
+from app_time import resolve_timezone
 
 MIN_VOTES = 5
 CURATORS = stats.CURATOR_TOP
 LEVELS = {0: "Без медали", 4: "Бронза", 6: "Серебро", 8: "Золото"}
+# Requested on 2026-12-01: include the previous calendar week as well as new posts.
+# Keep this date fixed across restarts; a rolling cutoff would strand unrated works.
+RATING_BACKFILL_DATE = '2026-11-23'
 
 
 def now():
@@ -63,7 +67,27 @@ def database(entry):
 def initialize(entry):
     stats.ensure_curator_badge(entry)
     with database(entry) as db:
-        return db.execute("SELECT value FROM meta WHERE key='started_at'").fetchone()[0]
+        db.execute('BEGIN IMMEDIATE')
+        started = db.execute("SELECT value FROM meta WHERE key='started_at'").fetchone()[0]
+        requested = datetime.fromisoformat(RATING_BACKFILL_DATE).replace(tzinfo=resolve_timezone()).astimezone(timezone.utc).isoformat()
+        metadata = dict(db.execute("SELECT key,value FROM meta WHERE key IN ('rating_started_at','rating_backfill_since')"))
+        if metadata.get('rating_backfill_since') != requested:
+            # One transaction and one bulk UPDATE, including works already imported as
+            # historical. Extend eligibility only; never reset votes or publication.
+            floor = min(datetime.fromisoformat(metadata.get('rating_started_at', started)),
+                        datetime.fromisoformat(requested)).astimezone(timezone.utc).isoformat()
+            promoted = db.execute('''UPDATE works SET eligible=1
+                WHERE eligible=0 AND julianday(posted_at)>=julianday(?)''', (floor,)).rowcount
+            db.executemany('INSERT INTO meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', [
+                ('rating_started_at', floor), ('rating_backfill_since', requested),
+                ('rating_backfill_promoted', str(promoted)),
+            ])
+        return started
+
+
+def _rating_started_at(db):
+    row = db.execute("SELECT value FROM meta WHERE key='rating_started_at'").fetchone()
+    return datetime.fromisoformat(row[0] if row else db.execute("SELECT value FROM meta WHERE key='started_at'").fetchone()[0])
 
 
 def known_work(entry, work_id, engagement, image_count):
@@ -93,7 +117,7 @@ def add_work(entry, *, work_id, author_id, name, username, text, posted_at,
              message_id, images, engagement=0):
     """One album is one work. Replays and byte-identical reposts never create a new vote.
     images are (filename, bytes), downloaded asynchronously by curator_ingest.
-    Historical works remain in portfolios but are permanently ineligible for the queue.
+    Works before the persisted rating cutoff remain in portfolios outside the queue.
     """
     if not images or author_id is None:
         return False
@@ -108,8 +132,7 @@ def add_work(entry, *, work_id, author_id, name, username, text, posted_at,
                 # the earliest post and remove accidental queue eligibility/medals.
                 date = datetime.fromisoformat(posted_at)
                 if date < datetime.fromisoformat(existing['posted_at']):
-                    started = db.execute("SELECT value FROM meta WHERE key='started_at'").fetchone()[0]
-                    eligible = date >= datetime.fromisoformat(started)
+                    eligible = date >= _rating_started_at(db)
                     db.execute('UPDATE works SET posted_at=?,month=?,message_id=?,eligible=?,engagement=? WHERE id=?',
                                (posted_at,date.strftime('%Y-%m'),message_id,int(eligible),engagement,existing[0]))
                     if not eligible:
@@ -135,9 +158,8 @@ def add_work(entry, *, work_id, author_id, name, username, text, posted_at,
                 thumb = hall._make_thumb(directory, images[0][0], None)
                 db.execute('UPDATE works SET thumb=? WHERE id=?', (thumb, work_id))
             return False
-        started = db.execute("SELECT value FROM meta WHERE key='started_at'").fetchone()[0]
         date = datetime.fromisoformat(posted_at)
-        eligible = date >= datetime.fromisoformat(started)
+        eligible = date >= _rating_started_at(db)
         directory = hall.media_dir(entry, 'curator')
         directory.mkdir(parents=True, exist_ok=True)
         names = []

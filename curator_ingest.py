@@ -52,7 +52,8 @@ async def import_post(client, entity, entry, message, log=print):
 
 async def sync(client, entry, log=print):
     """Backfill all old posts once, then scan since the last successful sync on restart.
-    A failed pass does not advance its cursor. Historical posts never enter the queue.
+    A pending eligibility extension also re-scans its earlier boundary, even when the
+    normal import cursor has advanced. A failed pass does not acknowledge the backfill.
     """
     from telegram_fetch import resolve_chat
     entity = await resolve_chat(client, entry)
@@ -61,10 +62,15 @@ async def sync(client, entry, log=print):
 
     def cursor():
         with curator.database(entry) as db:
-            row = db.execute("SELECT value FROM meta WHERE key='synced_at'").fetchone()
-            return row[0] if row else None
+            metadata = dict(db.execute('SELECT key,value FROM meta'))
+            since = metadata.get('rating_backfill_since')
+            pending = since and metadata.get('rating_backfill_completed_since') != since
+            previous = metadata.get('synced_at')
+            if previous and pending:
+                previous = min(datetime.fromisoformat(previous), datetime.fromisoformat(since)).isoformat()
+            return previous, since if pending else None
 
-    previous = await asyncio.to_thread(cursor)
+    previous, backfill_since = await asyncio.to_thread(cursor)
     cutoff = datetime.fromisoformat(previous) if previous else None
     seen = set()
     count = 0
@@ -81,9 +87,19 @@ async def sync(client, entry, log=print):
     def finish():
         with curator.database(entry) as db:
             db.execute("INSERT INTO meta VALUES ('synced_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (scan_started,))
+            if backfill_since:
+                db.execute("INSERT INTO meta VALUES ('rating_backfill_completed_since',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (backfill_since,))
+                eligible = db.execute('SELECT COUNT(*) FROM works WHERE eligible=1').fetchone()[0]
+                promoted = db.execute("SELECT value FROM meta WHERE key='rating_backfill_promoted'").fetchone()[0]
+                return eligible, int(promoted)
 
-    await asyncio.to_thread(finish)
-    log(f'[curator] {entry}: imported {count} works; history stays outside rating queue')
+    backfill_result = await asyncio.to_thread(finish)
+    if backfill_result is not None:
+        eligible, promoted = backfill_result
+        log(f'[curator] {entry}: rating backfill complete since {backfill_since}; '
+            f'eligible={eligible}, previously imported promoted={promoted}, newly imported={count}')
+    else:
+        log(f'[curator] {entry}: imported {count} works')
 
     def recent():
         with curator.database(entry) as db:

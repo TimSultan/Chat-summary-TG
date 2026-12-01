@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from zoneinfo import ZoneInfo
 
 from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
@@ -314,6 +315,76 @@ class CuratorStoreTests(Store, unittest.TestCase):
         self.assertEqual(curator.queue(CHAT,1)['pending'],0)
 
 
+class RatingBackfillTests(Store, unittest.TestCase):
+    def setUp(self):
+        self.setup_store()
+        with curator.database(CHAT) as db:
+            db.execute("UPDATE meta SET value='2026-12-01T00:00:00+00:00' WHERE key='started_at'")
+            db.execute("DELETE FROM meta WHERE key LIKE 'rating_%'")
+
+    def test_previous_week_is_promoted_in_one_transaction_without_losing_votes(self):
+        self.add('90',posted='2026-11-22T20:59:59+00:00',color='black')
+        self.add('91',posted='2026-11-22T21:00:00+00:00',color='blue')
+        self.add('92',posted='2026-11-24T12:00:00+00:00',color='green')
+        self.add('100',posted=POST,color='red')
+        for user in range(1,6):
+            curator.queue(CHAT,user,vote=('100',8))
+        with curator.database(CHAT) as db:
+            before_votes=[tuple(r) for r in db.execute('SELECT * FROM votes ORDER BY user_id')]
+            published=db.execute("SELECT published_at FROM works WHERE id='100'").fetchone()[0]
+        original=sqlite3.connect
+        statements=[]
+        def connect(*args,**kwargs):
+            db=original(*args,**kwargs)
+            db.set_trace_callback(statements.append)
+            return db
+        with patch('curator.resolve_timezone',return_value=ZoneInfo('Europe/Moscow')), \
+                patch('curator.sqlite3.connect',side_effect=connect) as opened:
+            self.assertEqual(curator.initialize(CHAT),'2026-12-01T00:00:00+00:00')
+            self.assertEqual(opened.call_count,1)
+        self.assertEqual(sum(s.startswith('UPDATE works') for s in statements),1)
+        self.assertEqual(sum(s=='COMMIT' for s in statements),1)
+        with curator.database(CHAT) as db:
+            self.assertEqual({r['id']:r['eligible'] for r in db.execute('SELECT id,eligible FROM works')},
+                             {'90':0,'91':1,'92':1,'100':1})
+            self.assertEqual([tuple(r) for r in db.execute('SELECT * FROM votes ORDER BY user_id')],before_votes)
+            self.assertEqual(db.execute("SELECT published_at FROM works WHERE id='100'").fetchone()[0],published)
+            self.assertEqual(db.execute("SELECT value FROM meta WHERE key='rating_backfill_promoted'").fetchone()[0],'2')
+        pending=curator.queue(CHAT,1)
+        self.assertEqual(pending['pending'],2)
+        self.assertEqual(pending['work']['id'],'91')
+
+    def test_backfill_is_idempotent_and_does_not_roll_forward_after_restart(self):
+        self.add('92',posted='2026-11-24T12:00:00+00:00')
+        with patch('curator.resolve_timezone',return_value=ZoneInfo('Europe/Moscow')):
+            curator.initialize(CHAT)
+            curator.queue(CHAT,1,vote=('92',6))
+            with patch('curator.now',return_value='2027-01-20T00:00:00+00:00'):
+                curator.initialize(CHAT)
+        self.assertEqual(curator.queue(CHAT,2)['work']['id'],'92')
+        self.assertEqual(curator.queue(CHAT,1)['pending'],0)
+        with curator.database(CHAT) as db:
+            self.assertEqual(db.execute("SELECT value FROM meta WHERE key='rating_backfill_promoted'").fetchone()[0],'1')
+            self.assertEqual(db.execute("SELECT value FROM meta WHERE key='rating_started_at'").fetchone()[0],
+                             '2026-11-22T21:00:00+00:00')
+
+    def test_newly_imported_previous_week_posts_use_the_extended_cutoff(self):
+        with patch('curator.resolve_timezone',return_value=ZoneInfo('Europe/Moscow')):
+            curator.initialize(CHAT)
+        self.add('92',posted='2026-11-24T12:00:00+00:00')
+        self.add('90',posted='2026-11-22T20:59:59+00:00',color='blue')
+        self.assertEqual(curator.queue(CHAT,1)['pending'],1)
+        self.assertEqual(curator.queue(CHAT,1)['work']['id'],'92')
+
+    def test_existing_earlier_eligibility_is_not_narrowed(self):
+        with curator.database(CHAT) as db:
+            db.execute("UPDATE meta SET value=? WHERE key='started_at'",(START,))
+        with patch('curator.resolve_timezone',return_value=ZoneInfo('Europe/Moscow')):
+            curator.initialize(CHAT)
+        self.add('92',posted='2026-11-05T12:00:00+00:00')
+        self.assertEqual(curator.queue(CHAT,1)['pending'],1)
+
+
 class CuratorApiTests(Store, AsyncTestCase):
     async def asyncSetUp(self):
         self.setup_store()
@@ -468,6 +539,56 @@ class IngestionTests(Store, AsyncTestCase):
                 await curator_ingest.sync(client,CHAT,log=lambda *_:None)
             with curator.database(CHAT) as db:
                 self.assertEqual(db.execute("SELECT value FROM meta WHERE key='synced_at'").fetchone()[0], '2026-12-02T00:00:00+00:00')
+
+    async def test_pending_previous_week_backfill_rewinds_a_newer_import_cursor(self):
+        with curator.database(CHAT) as db:
+            db.execute("UPDATE meta SET value='2026-12-01T00:00:00+00:00' WHERE key='started_at'")
+            db.execute("DELETE FROM meta WHERE key LIKE 'rating_%'")
+            db.execute("INSERT INTO meta VALUES ('synced_at','2026-12-01T00:00:00+00:00')")
+        recent=self.message(mid=102)
+        previous=self.message(mid=100)
+        previous.date=datetime.fromisoformat('2026-11-24T12:00:00+00:00')
+        older=self.message(mid=90)
+        older.date=datetime.fromisoformat('2026-11-22T20:59:59+00:00')
+        async def messages(*args,**kwargs):
+            for message in [recent,previous,older]:
+                yield message
+        client=SimpleNamespace(iter_messages=messages,get_messages=AsyncMock(return_value=[]),
+            download_media=AsyncMock(side_effect=[jpeg('red'),jpeg('blue')]))
+        with patch('telegram_fetch.resolve_chat',new=AsyncMock(return_value=object())), \
+                patch('curator.resolve_timezone',return_value=ZoneInfo('Europe/Moscow')):
+            await curator_ingest.sync(client,CHAT,log=lambda *_:None)
+        self.assertEqual(client.download_media.await_count,2)
+        pending=curator.queue(CHAT,1)
+        self.assertEqual(pending['pending'],2)
+        self.assertEqual(pending['work']['id'],'100')
+        with curator.database(CHAT) as db:
+            self.assertEqual(db.execute("SELECT value FROM meta WHERE key='rating_backfill_completed_since'").fetchone()[0],
+                             '2026-11-22T21:00:00+00:00')
+
+    async def test_failed_backfill_keeps_its_pending_marker_and_retries(self):
+        with curator.database(CHAT) as db:
+            db.execute("UPDATE meta SET value='2026-12-01T00:00:00+00:00' WHERE key='started_at'")
+            db.execute("DELETE FROM meta WHERE key LIKE 'rating_%'")
+            db.execute("INSERT INTO meta VALUES ('synced_at','2026-12-01T00:00:00+00:00')")
+        previous=self.message()
+        previous.date=datetime.fromisoformat('2026-11-24T12:00:00+00:00')
+        async def messages(*args,**kwargs):
+            yield previous
+        client=SimpleNamespace(iter_messages=messages,get_messages=AsyncMock(return_value=[]),
+            download_media=AsyncMock(side_effect=RuntimeError('network')))
+        with patch('telegram_fetch.resolve_chat',new=AsyncMock(return_value=object())), \
+                patch('curator.resolve_timezone',return_value=ZoneInfo('Europe/Moscow')):
+            with self.assertRaises(RuntimeError):
+                await curator_ingest.sync(client,CHAT,log=lambda *_:None)
+            with curator.database(CHAT) as db:
+                self.assertIsNone(db.execute("SELECT value FROM meta WHERE key='rating_backfill_completed_since'").fetchone())
+                self.assertEqual(db.execute("SELECT value FROM meta WHERE key='synced_at'").fetchone()[0],
+                                 '2026-12-01T00:00:00+00:00')
+            client.download_media.side_effect=None
+            client.download_media.return_value=jpeg('red')
+            await curator_ingest.sync(client,CHAT,log=lambda *_:None)
+        self.assertEqual(curator.queue(CHAT,1)['pending'],1)
 
 
 class CuratorBotTests(Store, AsyncTestCase):

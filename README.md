@@ -1442,10 +1442,15 @@ later changes to the top 15. Self-rating is prohibited.
   one work; its caption can be on any photo. Forwarded posts, other tags and byte-identical
   reposts by the same author do not create a second entry. Image documents are supported.
   Live ingestion is independent of XP/rewards; background sync recovers missed posts.
-- First startup persists a launch timestamp. Older posts are imported into the artist's
-  existing Hall profile, including artists who never entered a contest; they never enter
-  the rating queue. Initial history import is asynchronous and can take time for a large
-  chat. An interrupted import retries without advancing its persisted cursor.
+- The rating queue includes posts from **23 November 2026, 00:00 in `APP_TIMEZONE`**
+  (the start of the previous calendar week when this backfill was requested). This fixed
+  boundary survives restarts and never rolls forward. A one-time, transactional bulk
+  update promotes already-imported works in that period without clearing votes or
+  publication. The background importer also re-scans from that boundary even if its
+  normal cursor is newer, and marks the backfill complete only after a successful pass.
+  Initial launch timestamps remain intact for audit; older eligible works stay eligible.
+  Earlier historical posts remain in the artist's Hall profile, including artists who
+  never entered a contest. An interrupted import retries without acknowledging completion.
 - A confirmed suggestion is 0 (no medal), 4 (bronze), 6 (silver), or 8 (gold). Five
   independent curator votes publish a result; later votes recalculate it. From ten votes,
   one uniquely lowest outlier is omitted. Reactions and comments add at most two points,
