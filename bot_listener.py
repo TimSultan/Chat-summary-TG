@@ -16329,6 +16329,15 @@ async def run_bot_listener(
                 tasks.append(mirror.run())
         if hall_available() and telethon_client is not None:
             tasks.append(curator_ingest.sync_loop(telethon_client, cfg.listener_allowed_chats, log))
+        if (hall_available() and home_chat_ref and cfg.webapp_public_url
+                and os.getenv('CURATOR_CABINET_NOTICE') == '2026-12-01'):
+            async def _curator_notice():
+                try:
+                    import curator_notices
+                    await curator_notices.send(api, home_chat_ref, cfg.webapp_public_url, bot_username, log=log)
+                except Exception as exc:
+                    log(f'[curator_notice] campaign failed: {exc}')
+            tasks.append(_curator_notice())
         if game_open():
             # Both settle and announce the game's own clocks -- farm expeditions coming
             # home, yesterday's chatter prizes. With the game closed there is nothing for

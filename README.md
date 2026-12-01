@@ -1430,6 +1430,10 @@ also appears in `/stat`, the cabinet's badge list and the Hall, and remains afte
 the top 15. This role badge never stacks. **➖ Забрать у участника** removes badge and
 access (including automatic top-15 access) until the administrator grants it again.
 Its fixed system definition cannot be renamed or deleted.
+`CURATOR_CABINET_NOTICE=2026-12-01` opts into the one-time curator invitation for the
+updated cabinet. It freezes the current roster (including manual grants), sends a signed
+Mini App button plus the bot deep link, and records each outcome in `curator_notices`
+inside the curator database. Restarts do not resend successful or uncertain deliveries.
 Permissions are rechecked on every queue read and confirmation; previous votes survive
 later changes to the top 15. Self-rating is prohibited.
 

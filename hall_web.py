@@ -678,17 +678,24 @@ PAGE_HTML = r"""<!doctype html>
   .lbInfo .sub { color: var(--muted); font-size: 13px; }
   .lbInfo .cap { font-size: 13px; margin-top: 4px; max-height: 3.2em; overflow: auto; }
   .lbInfo .go { flex: none; padding: 8px 12px; border-radius: 10px; background: var(--card-hi); font-size: 13px; font-weight: 700; }
-  .ratingLayout {display:grid;grid-template-columns:minmax(0,1.6fr) minmax(280px,1fr);gap:20px;margin-top:20px;align-items:start}
   .ratingPanel {background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px}
+  .reviewWork {max-width:860px;margin:18px auto 0;min-width:0}
+  .reviewIdentity {margin-bottom:10px}
+  .reviewIdentity p {margin:4px 0 0}
+  .reviewWork .ratingCaption {margin:0 0 16px}
+  .reviewPost {display:inline-block;margin-top:14px}
+  .reviewPhotoHint {margin:8px 0 16px;font-size:14px}
+  .reviewRating {border-top:1px solid var(--line);padding-top:16px}
+  .reviewRating h3 {margin:0;font-size:17px}
   .ratingChoices {display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:18px 0}
   .ratingChoices button {min-height:68px;border-radius:12px;background:var(--bg);border:2px solid transparent;padding:10px}
   .ratingChoices button[aria-pressed=true] {border-color:var(--gold);background:var(--gold-soft)}
   .confirmRating {width:100%;padding:14px;border:0;border-radius:12px;background:var(--accent);font-weight:700}
   .confirmRating:disabled {opacity:.4;cursor:default}
-  .reviewPhotos {display:flex;overflow:auto;scroll-snap-type:x mandatory;border-radius:16px;background:var(--card)}
-  .reviewPhotos img {width:100%;flex:0 0 100%;object-fit:contain;max-height:70vh;scroll-snap-align:start;cursor:zoom-in}
+  .reviewPhotos {display:flex;width:100%;overflow:auto;scroll-snap-type:x mandatory;border-radius:12px;background:var(--bg)}
+  .reviewPhotos img {width:100%;flex:0 0 100%;object-fit:contain;max-height:60vh;scroll-snap-align:start;cursor:zoom-in}
   .ratingCaption {white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted)}
-  @media(max-width:700px) {.ratingLayout {grid-template-columns:minmax(0,1fr)} .reviewPhotos img {max-height:50vh}}
+  @media(max-width:700px) {.reviewWork {padding:16px} .reviewPhotos img {max-height:48vh}}
 </style>
 </head>
 <body>
@@ -1167,12 +1174,13 @@ async function screenCurator() {
       }},label);choices.append(button);
     }
     holder.replaceChildren(h('p',{class:'chip'},`Ожидают оценки: ${data.pending}`),
-      h('div',{class:'ratingLayout'},h('div',{},h('div',{class:'reviewPhotos'},work.photos.map(url=>h('img',{src:url,alt:work.author.name,onclick:()=>openLightbox([work],0)}))),
-        work.photos.length>1 ? h('p',{class:'muted'},`${work.photos.length} фото · листайте по горизонтали · нажмите для увеличения`) : null),
-      h('div',{class:'ratingPanel'},h('h2',{},work.author.name),h('p',{class:'muted'},dayLabel(work.posted_at)),
+      h('article',{class:'ratingPanel reviewWork'},
+        h('header',{class:'reviewIdentity'},h('h2',{},work.author.name),h('p',{class:'muted'},dayLabel(work.posted_at))),
         work.text ? h('p',{class:'ratingCaption'},work.text) : null,
-        work.post_url ? h('a',{class:'more',href:work.post_url,target:'_blank',rel:'noopener'},'Пост в чате') : null,
-        choices,preview,confirm,error)));
+        h('div',{class:'reviewPhotos'},work.photos.map(url=>h('img',{src:url,alt:work.author.name,onclick:()=>openLightbox([work],0)}))),
+        work.post_url ? h('a',{class:'more reviewPost',href:work.post_url,target:'_blank',rel:'noopener'},'Пост в чате') : null,
+        h('p',{class:'muted reviewPhotoHint'},`${work.photos.length} фото · ${work.photos.length>1 ? 'листайте по горизонтали · ' : ''}нажмите для увеличения`),
+        h('section',{class:'reviewRating'},h('h3',{},'Медаль за работу'),choices,preview,confirm,error)));
   }
   try { draw(await curatorRequest('queue')); }
   catch(e) { holder.replaceChildren(emptyState(e.message)); }
