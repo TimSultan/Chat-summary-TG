@@ -2,7 +2,7 @@
 
 What goes in: every JSON record under the voting stores -- /vote's polls (live, archived
 and snapshotted), announced results and remembered contest hashtags; /vote2's tournaments;
-/vote3's nominations; the Hall of Fame's contests. That is who voted for what, who took
+/vote3's nominations; the Hall of Fame's contests and curator rating database. That is who voted for what, who took
 part with which work, and how every contest ended. A year of it is a few megabytes.
 
 What stays out: the photos. They are hundreds of megabytes a year and over Telegram's
@@ -15,7 +15,9 @@ to BACKUP_CHAT_ID when one is set; a copy of each is also kept under DATA_DIR/ba
 """
 
 import os
+import sqlite3
 import zipfile
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -32,7 +34,8 @@ def build_backup(sources: dict[str, Path], destination_dir: Path) -> tuple[Path,
 
     `sources` maps the name a store has under DATA_DIR ("voting") to where it actually
     is; a store that does not exist yet is simply not in the archive. Only *.json files
-    are taken -- never a half-written *.tmp, never a photo."""
+    and consistent curator SQLite snapshots are taken -- never a half-written *.tmp,
+    never a photo."""
     destination_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     path = destination_dir / f"{BACKUP_PREFIX}{stamp}.zip"
@@ -46,6 +49,13 @@ def build_backup(sources: dict[str, Path], destination_dir: Path) -> tuple[Path,
                 if not record.is_file():
                     continue
                 archive.write(record, f"{name}/{record.relative_to(root).as_posix()}")
+                count += 1
+            for record in sorted(Path(root).rglob('curator.sqlite3')):
+                # SQLite's backup API takes a consistent snapshot while curators vote.
+                # Copying live database bytes directly could archive a partial commit.
+                with closing(sqlite3.connect(record)) as source, closing(sqlite3.connect(':memory:')) as snapshot:
+                    source.backup(snapshot)
+                    archive.writestr(f'{name}/{record.relative_to(root).as_posix()}', snapshot.serialize())
                 count += 1
     temporary.replace(path)
     _prune(destination_dir)

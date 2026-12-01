@@ -1318,7 +1318,7 @@ for the next `/vote собрать`.
 a plain url in a group, so anybody can open it, and in the DM a Mini App button plus "Открыть
 в браузере". The administrator's bare `/vote` panel has a "🏆 Доска почёта" button too.
 
-**Public and read-only.** There is nothing to vote with and nothing a voter must not see:
+**Contest screens are public and read-only.** There is nothing to vote with and nothing a voter must not see:
 only closed contests are in it, and the chat saw their results announced. Each screen asks
 for exactly what it draws (`/hall/api/overview`, `/contests`, `/contests/<id>`, `/artists`,
 `/artists/<key>`), so the front page never carries the archive. Every read goes through
@@ -1328,6 +1328,48 @@ callable the ballot uses) and only for somebody in the hall, cached for the proc
 failed fetch is retried on the next view. The page carries `noindex`, so search engines
 leave members' names alone. `HALL_BRAND` (default `ЕЧХ`) is the community's name in the
 header. Storage: `DATA_DIR/hall_of_fame/<chat key>/contests/*.json` and `media/<contest id>/`.
+
+### Curator medals for `#япокрасил`
+
+An independent recognition system at `/hall#/rated`, inspired by
+[Putty & Paint](https://www.puttyandpaint.com/info/scores-and-ranks). It never changes
+weekly/monthly contest results, medals, or leaderboard points. The current top 15 artists
+in the contest leaderboard have a **🎖 Куратор** badge and permission to assess new works.
+Permissions are rechecked on every queue read and confirmation; previous votes survive
+later changes to the top 15. Self-rating is prohibited.
+
+- The bot's private cabinet and `/hall` show **Оценка Куратора (X)** with that curator's
+  remaining count. `/curator` or `/куратор` also opens it. The Mini App at `/hall#/curator`
+  verifies Telegram initData. Select a medal and confirm: that response supplies the next
+  work, without an extra HTTP request. Confirmations are immutable and idempotent across
+  tabs, retries, concurrent curators, and restarts.
+- Only original image posts with the exact `#япокрасил` tag enter the queue. An album is
+  one work; its caption can be on any photo. Forwarded posts, other tags and byte-identical
+  reposts by the same author do not create a second entry. Image documents are supported.
+  Live ingestion is independent of XP/rewards; background sync recovers missed posts.
+- First startup persists a launch timestamp. Older posts are imported into the artist's
+  existing Hall profile, including artists who never entered a contest; they never enter
+  the rating queue. Initial history import is asynchronous and can take time for a large
+  chat. An interrupted import retries without advancing its persisted cursor.
+- A confirmed suggestion is 0 (no medal), 4 (bronze), 6 (silver), or 8 (gold). Five
+  independent curator votes publish a result; later votes recalculate it. From ten votes,
+  one uniquely lowest outlier is omitted. Reactions and comments add at most two points,
+  one medal level: `min(2, engagement / (5 + 2 * curator_average))`. This is our published
+  formula; P&P does not disclose theirs. Medal thresholds are 4/6/8. Community activity
+  refreshes every five minutes for the current month's posts.
+- The public page defaults to the current UTC calendar month by the original post date;
+  a month selector keeps past editions accessible. Artist profiles show all imported
+  paintings and a separate average painting score, with ranks at 4/6/8. Authors can hide
+  their scores using the signed settings controls in the curator page, even if they do
+  not have rating permission. Votes by individual curators are never public.
+
+`curator.py` stores works, votes, preferences and the import cursor in
+`DATA_DIR/hall_of_fame/<chat key>/curator.sqlite3`; photos live under `media/curator/`.
+Every blocking database/image/response unit runs in a worker thread. Queue reads and
+gallery reads perform zero store writes once initialized. `/backup` includes a consistent
+SQLite snapshot. `/hall импорт` restores missing curator photos from their original posts.
+Run `python -m unittest tests.test_curator tests.test_hall_web tests.test_hall_command -q`
+for curator regressions and Mini App JavaScript syntax validation.
 
 ### Keeping the history — votes, entrants and photos are never lost
 
@@ -1351,7 +1393,7 @@ and the photos — is kept for good. Four layers:
   startup log says so, and so do an administrator's `/vote` panel, `/hall` and `/backup`.
 - **A copy off the server.** `/backup` (DM; real chat administrators and the owner, not
   delegates — it holds every ballot, the vote-statistics screen's gate for the same reason)
-  sends a zip of every JSON record under `voting/`, `arena/`, `nominations/` and
+  sends a zip of every JSON record (plus the curator database) under `voting/`, `arena/`, `nominations/` and
   `hall_of_fame/` (`backup.py`). With `BACKUP_CHAT_ID` set, one is posted there after every
   closed vote too, once the Hall of Fame has recorded it. The photos stay out — they would
   pass Telegram's 50 MB upload limit within months, and they are in the chat. The zip's

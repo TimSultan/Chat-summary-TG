@@ -197,6 +197,8 @@ except Exception:  # noqa: BLE001
 try:
     import hall_of_fame
     import hall_web
+    import curator
+    import curator_ingest
     # The month's rounds are built from the hall's records of the weeks, so they stand or
     # fall with it.
     import vote_monthly
@@ -4759,10 +4761,12 @@ async def _render_cabinet_section(
         return await _cabinet_buy(
             api, telethon_client, cfg, entry, tz, user, xp, argument, from_user, chat_id, log=log
         )
-    return cabinet.main_view(
+    rendered = cabinet.main_view(
         entry, user, xp, rank, total, streak,
         can_manage_badges=_shows_badge_admin_button(entry, user.user_id, user.username),
     )
+    await _add_curator_button(entry, user.user_id, rendered[1])
+    return rendered
 
 
 async def _cabinet_buy(
@@ -4924,6 +4928,7 @@ async def maybe_send_menu(
                     entry, user, xp, rank, total, streak,
                     can_manage_badges=_shows_badge_admin_button(entry, user.user_id, user.username),
                 )
+                await _add_curator_button(entry, user.user_id, keyboard)
         await api.send_message(
             chat_id, text, reply_to_message_id=message.get("message_id"),
             reply_markup=keyboard, parse_mode="HTML",
@@ -5021,6 +5026,7 @@ async def handle_cabinet_command(
         entry, user, xp, rank, total, streak,
         can_manage_badges=_shows_badge_admin_button(entry, user.user_id, user.username),
     )
+    await _add_curator_button(entry, user.user_id, keyboard)
     await api.send_message(
         chat_id, text, reply_to_message_id=reply_to, reply_markup=keyboard, parse_mode="HTML"
     )
@@ -7322,6 +7328,34 @@ async def handle_nominations_command(
     )
 
 
+async def _add_curator_button(entry, user_id, keyboard):
+    if not hall_available() or not entry:
+        return
+    button = await asyncio.to_thread(curator.button, entry, user_id)
+    if button:
+        keyboard.setdefault('inline_keyboard', []).insert(0, [button])
+
+
+async def handle_curator_command(api, cfg, message, entry, bot_username=None, log=print):
+    chat = message.get('chat') or {}
+    url = _hall_page_url(cfg)
+    if not entry or not url:
+        await api.send_message(chat.get('id'), 'Кабинет куратора пока недоступен.')
+        return
+    if chat.get('type') != 'private':
+        await api.send_message(chat['id'], 'Оценка работ — в личном кабинете бота.', reply_markup={
+            'inline_keyboard': [[{'text':'Открыть кабинет', 'url':f'https://t.me/{bot_username}?start=curator'}]]})
+        return
+    button = await asyncio.to_thread(curator.button, entry, (message.get('from') or {}).get('id'))
+    if not button:
+        await api.send_message(chat['id'], 'Оценивать работы могут кураторы из топ-15 холла.', reply_markup={
+            'inline_keyboard': [[{'text':'🎖 Медали кураторов', 'url':url+'#/rated'}]]})
+        return
+    await api.send_message(chat['id'], '🎖 Выбери медаль и подтверди оценку — следующая работа откроется сразу.',
+        reply_markup={'inline_keyboard': [[{'text':button['text'],'web_app':{'url':url+'#/curator'}}],
+                                        [{'text':'Медали кураторов','url':url+'#/rated'}]]})
+
+
 def _hall_page_url(cfg) -> str | None:
     if not cfg.webapp_public_url or hall_web is None:
         return None
@@ -7355,7 +7389,8 @@ async def _restore_hall_photos(telethon_client, entry: str, log=print) -> tuple[
     if telethon_client is None or hall_of_fame is None:
         return 0, 0
     missing = await asyncio.to_thread(hall_of_fame.works_missing_photos, entry)
-    if not missing:
+    curator_missing = await asyncio.to_thread(curator.missing_media, entry)
+    if not missing and not curator_missing:
         return 0, 0
     try:
         entity = await asyncio.wait_for(resolve_chat(telethon_client, entry), timeout=CHAT_RESOLVE_TIMEOUT_SECONDS)
@@ -7376,6 +7411,16 @@ async def _restore_hall_photos(telethon_client, entry: str, log=print) -> tuple[
             continue
         if await asyncio.to_thread(hall_of_fame.attach_photos, entry, contest_id, entry_id, names):
             restored += 1
+    for message_id in curator_missing:
+        try:
+            message = await telethon_client.get_messages(entity, ids=message_id)
+            if not message:
+                gone += 1
+                continue
+            await curator_ingest.import_post(telethon_client, entity, entry, message, log)
+            restored += 1
+        except Exception as exc:
+            log(f'[curator] could not restore post {message_id}: {exc}')
     log(f"[bot_listener] hall photos: {restored} work(s) restored from the chat, {gone} post(s) gone")
     return restored, gone
 
@@ -7643,6 +7688,10 @@ async def handle_hall_command(
         warning = storage.persistence_warning()
         if warning:
             text = f"{warning}\n\n{text}"
+    rows.append([{'text':'🎖 Медали кураторов', 'url':url+'#/rated'}])
+    button = await asyncio.to_thread(curator.button, entry, user.get('id'))
+    if button:
+        rows.append([{'text':button['text'], 'web_app':{'url':url+'#/curator'}}])
     await reply(text, reply_markup={"inline_keyboard": rows})
 
 
@@ -13679,6 +13728,14 @@ async def _dispatch_update(
                 api, telethon_client, cfg, tz, callback, home_chat_ref, bot_username,
                 background_tasks, log=log,
             )
+        elif callback_data.startswith('curator:'):
+            actor = callback.get('from') or {}
+            message = callback.get('message') or {}
+            if callback_data != f"curator:{actor.get('id')}" or (message.get('chat') or {}).get('type') != 'private':
+                await api.answer_callback_query(callback['id'], text='Открой свой кабинет в личных сообщениях.')
+            else:
+                await api.answer_callback_query(callback['id'])
+                await handle_curator_command(api, cfg, dict(message, **{'from':actor}), home_chat_ref, bot_username, log)
         elif callback_data.startswith(f"{HALL_THEME_CALLBACK_PREFIX}:"):
             await handle_hall_theme_callback(api, callback, home_chat_ref, log=log)
         elif callback_data.startswith(f"{HALL_ACTION_CALLBACK_PREFIX}:"):
@@ -13853,6 +13910,9 @@ async def _dispatch_update(
                 _stats_entry_for(chat, matched_entry, home_chat_ref), start_payload, log=log,
                 member_chat=getattr(cfg, "vote_member_chat", None),
             )
+            return
+        if start_payload == 'curator':
+            await handle_curator_command(api, cfg, message, home_chat_ref, bot_username, log)
             return
         if start_payload == "hall":
             await handle_hall_command(
@@ -14309,6 +14369,11 @@ async def _dispatch_update(
         )
         background_tasks.add(task)
         task.add_done_callback(background_tasks.discard)
+        return
+
+    if re.match(r'^/(?:curator|куратор)(?:\s|$)', command_text, re.IGNORECASE):
+        await handle_curator_command(api, cfg, message,
+            _stats_entry_for(chat, matched_entry, home_chat_ref), bot_username, log)
         return
 
     # "/hall" -- the Hall of Fame (hall_web.py). Matched as a whole word: "/hall" is a
@@ -15267,6 +15332,8 @@ async def run_bot_listener(
             # it also has a restart's worth of overdue deletions to clear on the way up.
             _via_cleaner_loop(),
         ]
+        if hall_available() and telethon_client is not None:
+            tasks.append(curator_ingest.sync_loop(telethon_client, cfg.listener_allowed_chats, log))
         if game_open():
             # Both settle and announce the game's own clocks -- farm expeditions coming
             # home, yesterday's chatter prizes. With the game closed there is nothing for
