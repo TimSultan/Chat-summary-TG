@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class MemoryTrimTests(AsyncTestCase):
     async def test_trims_on_a_worker_thread_every_interval(self):
+        loop = asyncio.get_running_loop()
         loop_thread = threading.get_ident()
         calls = []
         three = asyncio.Event()
@@ -24,7 +25,7 @@ class MemoryTrimTests(AsyncTestCase):
         def trim(pad):
             calls.append((pad, threading.get_ident()))
             if len(calls) == 3:
-                three.set()
+                loop.call_soon_threadsafe(three.set)
             return 1
 
         task = asyncio.create_task(memory_trim.run(interval=0, trim=trim))
