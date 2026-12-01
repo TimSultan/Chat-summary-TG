@@ -35,6 +35,8 @@ from telethon.tl.functions.messages import GetMessageReactionsListRequest, SendR
 from telethon.tl.types import ReactionEmoji, UpdateMessageReactions
 
 import history
+import curator
+import curator_ingest
 import economy
 import memory_trim
 import pets
@@ -1130,6 +1132,8 @@ async def run_listener(
     summary_queue: asyncio.Queue = asyncio.Queue()
     sent_message_ids: set[int] = set()
     background_tasks: set[asyncio.Task] = set()
+    for tracked_entry in cfg.listener_allowed_chats:
+        await asyncio.to_thread(curator.initialize, tracked_entry)
 
     # Save confirm/react flow state, keyed by (chat_id, confirm_message_id) --
     # keyed directly by the confirmation message itself since a save
@@ -1321,6 +1325,21 @@ async def run_listener(
                             f"[listener] via-message {msg.id} (via {via_ref}) in '{entry}' "
                             f"scheduled for deletion in {int(max(0, delete_at - time.time()))}s"
                         )
+
+        # Portfolio capture runs independently of XP/rewards. Historical backfill and
+        # reconnect recovery belong to curator_ingest.sync_loop in the bot process.
+        if curator_ingest.TAG.search(text) and not is_forwarded(msg):
+            curator_chat = await event.get_chat()
+            curator_entry = matched_allowed_chat(curator_chat)
+            if curator_entry is not None:
+                async def capture_curator_work(message=msg, entity=curator_chat, entry=curator_entry):
+                    try:
+                        await curator_ingest.import_post(client, entity, entry, message, log)
+                    except Exception as exc:
+                        log(f'[curator] live capture failed for {message.id}: {exc}')
+                task = asyncio.create_task(capture_curator_work())
+                background_tasks.add(task)
+                task.add_done_callback(background_tasks.discard)
 
         # #япокрасил + an attached photo OR video -- a "figurine painted" post (see
         # XP_PER_FIGURINE in stats.py). is_image_message/is_video_message (not just
