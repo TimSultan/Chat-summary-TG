@@ -5,6 +5,7 @@ idempotent across tabs and restarts; contest records and their points are never 
 
 import hashlib
 import json
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -198,8 +199,10 @@ def result(levels, engagement=0):
 def _payload(row, votes, base, link, hidden=False, full=False):
     photos = json.loads(row['photos'])
     rating = result(votes, row['engagement'])
+    username = (row['username'] or '').lstrip('@')
     work = dict(id=row['id'], curator_work=True, author=dict(
-        key=str(row['author_id']), name=row['name'], username=row['username'],
+        key=str(row['author_id']), name=row['name'], username=username or None,
+        telegram=f'https://t.me/{username}' if re.fullmatch(r'[A-Za-z0-9_]{3,}', username) else None,
         avatar=f"{base}/avatar/{row['author_id']}"), posted_at=row['posted_at'],
         month=row['month'], thumb=f"{base}/media/curator/{row['thumb'] or photos[0]}",
         rating=None if hidden else rating, rating_hidden=hidden, ratings=len(votes),

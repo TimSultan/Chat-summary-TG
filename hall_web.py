@@ -680,8 +680,11 @@ PAGE_HTML = r"""<!doctype html>
   .lbInfo .go { flex: none; padding: 8px 12px; border-radius: 10px; background: var(--card-hi); font-size: 13px; font-weight: 700; }
   .ratingPanel {background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px}
   .reviewWork {max-width:860px;margin:18px auto 0;min-width:0}
-  .reviewIdentity {margin-bottom:10px}
+  .reviewIdentity {display:flex;align-items:center;gap:12px;margin-bottom:14px}
   .reviewIdentity p {margin:4px 0 0}
+  .reviewAuthorDetails {min-width:0}
+  .reviewAuthorDetails h2 {overflow-wrap:anywhere}
+  .reviewHandle {display:inline-block;color:var(--accent);font-size:14px;overflow-wrap:anywhere}
   .reviewWork .ratingCaption {margin:0 0 16px}
   .reviewPost {display:inline-block;margin-top:14px}
   .reviewPhotoHint {margin:8px 0 16px;font-size:14px}
@@ -1175,7 +1178,15 @@ async function screenCurator() {
     }
     holder.replaceChildren(h('p',{class:'chip'},`Ожидают оценки: ${data.pending}`),
       h('article',{class:'ratingPanel reviewWork'},
-        h('header',{class:'reviewIdentity'},h('h2',{},work.author.name),h('p',{class:'muted'},dayLabel(work.posted_at))),
+        h('header',{class:'reviewIdentity'},
+          h('a',{href:work.author.telegram || `#/artist/${work.author.key}`,
+            target:work.author.telegram ? '_blank' : null,rel:work.author.telegram ? 'noopener' : null,
+            'aria-label':`Профиль ${work.author.name}`},avatar(work.author,'m')),
+          h('div',{class:'reviewAuthorDetails'},h('h2',{},work.author.name),
+            work.author.username ? h(work.author.telegram ? 'a' : 'span',{
+              class:'reviewHandle',href:work.author.telegram,target:work.author.telegram ? '_blank' : null,
+              rel:work.author.telegram ? 'noopener' : null},'@'+work.author.username) : null,
+            h('p',{class:'muted'},dayLabel(work.posted_at)))),
         work.text ? h('p',{class:'ratingCaption'},work.text) : null,
         h('div',{class:'reviewPhotos'},work.photos.map(url=>h('img',{src:url,alt:work.author.name,onclick:()=>openLightbox([work],0)}))),
         work.post_url ? h('a',{class:'more reviewPost',href:work.post_url,target:'_blank',rel:'noopener'},'Пост в чате') : null,

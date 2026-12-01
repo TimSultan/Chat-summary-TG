@@ -411,6 +411,9 @@ class CuratorApiTests(Store, AsyncTestCase):
         self.assertEqual(response.headers['Cache-Control'],'no-store')
         data=await response.json()
         self.assertIsNone(data['work']['rating'])
+        self.assertEqual(data['work']['author']['username'],'user100')
+        self.assertEqual(data['work']['author']['telegram'],'https://t.me/user100')
+        self.assertEqual(data['work']['author']['avatar'],'/hall/avatar/100')
 
     async def test_vote_returns_next_work_without_another_get(self):
         response=await self.client.post('/hall/api/curator/queue',json={
