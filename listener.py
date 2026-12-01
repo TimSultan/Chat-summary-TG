@@ -1334,7 +1334,7 @@ async def run_listener(
             if curator_entry is not None:
                 async def capture_curator_work(message=msg, entity=curator_chat, entry=curator_entry):
                     try:
-                        await curator_ingest.import_post(client, entity, entry, message, log)
+                        await curator_ingest.capture_live(client, entity, entry, message, cfg, log)
                     except Exception as exc:
                         log(f'[curator] live capture failed for {message.id}: {exc}')
                 task = asyncio.create_task(capture_curator_work())

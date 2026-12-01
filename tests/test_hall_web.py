@@ -395,6 +395,53 @@ class MonthlyRoundPayloadTests(unittest.TestCase):
 class PageScriptSyntaxTests(unittest.TestCase):
     """One broken literal and the page opens blank while every route still answers 200."""
 
+    def test_curator_target_ui_uses_post_state_and_clears_initial_link(self):
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('node is not available')
+        source = hall_web.PAGE_HTML.split('async function screenCurator(target) {',1)[1].split('\nasync function screenThemes()',1)[0]
+        script = r'''
+const assert=require('node:assert/strict');
+class Element {
+  constructor(tag,attrs,children) { this.tag=tag; Object.assign(this,attrs); this.children=children.flat(Infinity).filter(x=>x!==null); }
+  append(child) { this.children.push(child); }
+  replaceChildren(...children) { this.children=children.flat(Infinity); }
+  setAttribute(key,value) { this[key]=value; }
+  querySelectorAll(tag) { return this.children.filter(x=>x instanceof Element).flatMap(x=>[...(x.tag===tag?[x]:[]),...x.querySelectorAll(tag)]); }
+  scrollIntoView() {}
+}
+const h=(tag,attrs,...children)=>new Element(tag,attrs,children);
+const avatar=()=>null,dayLabel=()=>'',curatorRules=()=>null,emptyState=text=>h('p',{},text);
+const document={},BRAND='test',responses=new Map(),location={pathname:'/hall',search:''};
+let current='',visited=[],replaced='',calls=[],results=[];
+const history={state:null,replaceState:(s,t,url)=>replaced=url};
+const curatorRequest=async(path,body)=>{ calls.push([path,body]); return results.shift(); };
+const work=id=>({id,author:{name:'Artist',key:'100'},photos:['photo.jpg'],posted_at:'2026-12-01'});
+''' + '\nasync function screenCurator(target) {' + source + r'''
+(async()=>{
+  results=[{pending:null,work:work('target'),target_state:'ready'},{pending:1,work:work('next')}];
+  let nodes=await screenCurator('cw_token');
+  let root=h('main',{},nodes);
+  let button=root.querySelectorAll('button').find(x=>x.children.includes('🥇 Золото'));
+  button.onclick();
+  await root.querySelectorAll('button').find(x=>x.children.includes('Подтвердить оценку')).onclick();
+  assert.deepEqual(calls,[['queue?target=cw_token',undefined],['queue',{work_id:'target',level:8}]]);
+  assert.equal(replaced,'/hall#/curator');
+  assert.equal(current,'curator');
+  for (const state of ['self','rated','unavailable']) {
+    calls=[];replaced='';
+    results=[{pending:null,work:state==='unavailable'?null:work('target'),target_state:state}, {pending:0,work:null}];
+    root=h('main',{},await screenCurator('cw_token'));
+    assert(!root.querySelectorAll('button').some(x=>x.children.includes('Подтвердить оценку')));
+    await root.querySelectorAll('button').find(x=>x.children.includes('К остальным работам')).onclick();
+    assert.deepEqual(calls,[['queue?target=cw_token',undefined],['queue',undefined]]);
+    assert.equal(replaced,'/hall#/curator');
+  }
+})().catch(e=>{console.error(e);process.exitCode=1;});
+'''
+        result = subprocess.run([node, '-e', script],capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+
     def test_the_page_is_valid_javascript(self):
         node = shutil.which("node")
         if node is None:

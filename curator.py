@@ -127,6 +127,45 @@ def can_vote(entry, user_id):
     return flag in ('', '1', 'true', 'yes', 'on') or is_curator(entry, user_id)
 
 
+def work_token(entry, work_id):
+    """Chat-scoped Telegram start payload (under Telegram's 64-character limit)."""
+    return 'cw_' + hashlib.sha256(str(entry).encode()).hexdigest()[:16] + '_' + str(work_id)
+
+
+def token_work_id(entry, token):
+    if not isinstance(token, str) or not re.fullmatch(r'cw_[a-f0-9]{16}_-?[0-9]{1,20}', token):
+        raise ValueError('Ссылка на работу недействительна.')
+    work_id = token.rsplit('_', 1)[1]
+    if token != work_token(entry, work_id):
+        raise ValueError('Эта работа недоступна в этом чате.')
+    return work_id
+
+
+def mark_live_work(entry, work_id):
+    """Register live intent before racing the background importer. Existing works
+    (including media repairs) never acquire a new receipt. Keep pending intent on crash.
+    """
+    with database(entry) as db:
+        db.execute('BEGIN IMMEDIATE')
+        db.execute('''INSERT OR IGNORE INTO meta(key,value)
+            SELECT ?, 'pending' WHERE NOT EXISTS (SELECT 1 FROM works WHERE id=?)''',
+            ('receipt:' + work_id, work_id))
+
+
+def claim_receipt(entry, work_id):
+    with database(entry) as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('SELECT message_id FROM works WHERE id=?', (work_id,)).fetchone()
+        if row and db.execute("UPDATE meta SET value='sending' WHERE key=? AND value='pending'",
+                              ('receipt:' + work_id,)).rowcount == 1:
+            return row[0]
+
+
+def record_receipt(entry, work_id, state):
+    with database(entry) as db:
+        db.execute('UPDATE meta SET value=? WHERE key=?', (state, 'receipt:' + work_id))
+
+
 def add_work(entry, *, work_id, author_id, name, username, text, posted_at,
              message_id, images, engagement=0):
     """One album is one work. Replays and byte-identical reposts never create a new vote.
@@ -244,7 +283,7 @@ def _queue(db, user_id, base, link):
     return dict(pending=pending, work=work)
 
 
-def queue(entry, user_id, base='/hall', link=None, vote=None):
+def queue(entry, user_id, base='/hall', link=None, vote=None, target=None):
     if not can_vote(entry, user_id):
         raise PermissionError('Оценивать работы могут кураторы: топ-15 холла и участники со значком «Куратор».')
     with database(entry) as db:
@@ -266,6 +305,18 @@ def queue(entry, user_id, base='/hall', link=None, vote=None):
             count = db.execute('SELECT COUNT(*) FROM votes WHERE work_id=?', (work_id,)).fetchone()[0]
             if count >= MIN_VOTES:
                 db.execute('UPDATE works SET published_at=COALESCE(published_at,?) WHERE id=?', (now(), work_id))
+        if target is not None and vote is None:
+            work_id = token_work_id(entry, target)
+            row = db.execute('SELECT * FROM works WHERE id=?', (work_id,)).fetchone()
+            if row is None or not row['eligible']:
+                return dict(pending=0, work=None, target_state='unavailable')
+            state = 'ready'
+            if row['author_id'] == int(user_id):
+                state = 'self'
+            elif db.execute('SELECT 1 FROM votes WHERE work_id=? AND user_id=?', (work_id, user_id)).fetchone():
+                state = 'rated'
+            # Select the target directly, never materialize/search the ordinary queue.
+            return dict(pending=None, work=_payload(row, [], base, link, full=True), target_state=state)
         return _queue(db, user_id, base, link)
 
 

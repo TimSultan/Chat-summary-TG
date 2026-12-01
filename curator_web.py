@@ -45,7 +45,8 @@ def attach(app, entry, prefix, link_base):
         user = await _authenticate(request, body)
         link = await link_base(request)
         vote = (str(body.get('work_id', '')), body.get('level')) if body is not None else None
-        return await respond(request, lambda: curator.queue(entry, user['id'], prefix, link, vote), private=True)
+        target = request.query.get('target') if body is None else None
+        return await respond(request, lambda: curator.queue(entry, user['id'], prefix, link, vote, target), private=True)
 
     async def preferences(request):
         from vote_web import _authenticate

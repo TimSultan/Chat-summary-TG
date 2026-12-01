@@ -7693,12 +7693,24 @@ async def _add_curator_button(entry, user_id, keyboard):
         keyboard.setdefault('inline_keyboard', []).insert(0, [button])
 
 
-async def handle_curator_command(api, cfg, message, entry, bot_username=None, log=print):
+async def handle_curator_command(api, cfg, message, entry, bot_username=None, log=print, *, target=None):
     chat = message.get('chat') or {}
     url = _hall_page_url(cfg)
     if not entry or not url:
         await api.send_message(chat.get('id'), 'Кабинет куратора пока недоступен.')
         return
+    if target is not None:
+        try:
+            curator.token_work_id(entry, target)
+        except ValueError as exc:
+            await api.send_message(chat.get('id'), str(exc), parse_mode=None)
+            return
+        if chat.get('type') == 'private':
+            # Preserve the target through Telegram authentication. The queue endpoint
+            # rechecks permission and chat ownership; the link itself grants nothing.
+            await api.send_message(chat['id'], 'Открой работу для оценки.', reply_markup={
+                'inline_keyboard': [[{'text':'Оценить работу', 'web_app':{'url':url+'#/curator/'+target}}]]})
+            return
     if chat.get('type') != 'private':
         await api.send_message(chat['id'], 'Оценка работ — в личном кабинете бота.', reply_markup={
             'inline_keyboard': [[{'text':'Открыть кабинет', 'url':f'https://t.me/{bot_username}?start=curator'}]]})
@@ -14866,8 +14878,9 @@ async def _dispatch_update(
                 member_chat=getattr(cfg, "vote_member_chat", None),
             )
             return
-        if start_payload == 'curator':
-            await handle_curator_command(api, cfg, message, home_chat_ref, bot_username, log)
+        if start_payload == 'curator' or start_payload.startswith('cw_'):
+            await handle_curator_command(api, cfg, message, home_chat_ref, bot_username, log,
+                target=start_payload if start_payload.startswith('cw_') else None)
             return
         if start_payload == "hall":
             await handle_hall_command(

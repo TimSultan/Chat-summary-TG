@@ -10,11 +10,16 @@ from telegram_fetch import is_forwarded, is_image_message, sender_display_name
 TAG = re.compile(r'(?<!\w)#япокрасил(?!\w)', re.I)
 
 
-async def import_post(client, entity, entry, message, log=print):
+async def import_post(client, entity, entry, message, log=print, *, live=False):
     if message is None or is_forwarded(message):
         return False
     group = [message]
     grouped_id = getattr(message, 'grouped_id', None)
+    # Register before Telegram album/sender lookups: the synchronizer can finish
+    # saving this same live post while those network requests are still in flight.
+    marked_live = live and bool(TAG.search(message.raw_text or '')) and bool(grouped_id or is_image_message(message))
+    if marked_live:
+        await asyncio.to_thread(curator.mark_live_work, entry, str(grouped_id or message.id))
     if grouped_id:
         nearby = await client.get_messages(entity, ids=list(range(max(1, message.id - 9), message.id + 10)))
         group = sorted([m for m in nearby if m and getattr(m, 'grouped_id', None) == grouped_id], key=lambda m: m.id)
@@ -27,6 +32,8 @@ async def import_post(client, entity, entry, message, log=print):
     author_id = head.sender_id
     if author_id is None or author_id <= 0:
         return False
+    if live and not marked_live and any(is_image_message(m) for m in group):
+        await asyncio.to_thread(curator.mark_live_work, entry, str(grouped_id or head.id))
     engagement = sum(sum(getattr(r, 'count', 0) for r in getattr(getattr(m, 'reactions', None), 'results', []) or [])
                      + (getattr(getattr(m, 'replies', None), 'replies', 0) or 0) for m in group)
     if await asyncio.to_thread(curator.known_work, entry, str(grouped_id or head.id), engagement,
@@ -48,6 +55,42 @@ async def import_post(client, entity, entry, message, log=print):
         posted_at=head.date.astimezone(timezone.utc).isoformat(), message_id=head.id,
         images=images, engagement=engagement,
     )
+
+
+async def capture_live(client, entity, entry, message, cfg, log=print, *, api=None):
+    """Only live capture may acknowledge. Claim durably before Bot API delivery:
+    a crash/ambiguous network error stays uncertain rather than duplicating a reply.
+    Delivery failure never rolls back the accepted work or interrupts other handlers.
+    """
+    enabled = bool(getattr(cfg, 'telegram_bot_token', None) and getattr(cfg, 'webapp_public_url', None))
+    saved = await import_post(client, entity, entry, message, log, live=enabled)
+    if not enabled:
+        return saved
+    work_id = str(getattr(message, 'grouped_id', None) or message.id)
+    reply_id = await asyncio.to_thread(curator.claim_receipt, entry, work_id)
+    if reply_id is None:
+        return saved
+    async def deliver(bot):
+        from telethon import utils
+        username = (await bot.get_me())['username']
+        await bot.send_message(utils.get_peer_id(entity), 'Работа принята.',
+            reply_to_message_id=reply_id, parse_mode=None, reply_markup={'inline_keyboard': [[{
+                'text': 'Оценить работу',
+                'url': f'https://t.me/{username}?start={curator.work_token(entry, work_id)}'}]]})
+    try:
+        if api is not None:
+            await deliver(api)
+        else:
+            import aiohttp
+            from bot_api import TelegramBotAPI
+            async with aiohttp.ClientSession() as session:
+                await deliver(TelegramBotAPI(cfg.telegram_bot_token, session))
+    except Exception as exc:
+        await asyncio.to_thread(curator.record_receipt, entry, work_id, 'uncertain')
+        log(f'[curator] receipt failed for {message.id}: {type(exc).__name__}')
+    else:
+        await asyncio.to_thread(curator.record_receipt, entry, work_id, 'sent')
+    return saved
 
 
 async def sync(client, entry, log=print):

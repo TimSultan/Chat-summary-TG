@@ -1113,7 +1113,7 @@ function curatorRules() {
 }
 
 async function curatorRequest(path, body) {
-  if ((path==='queue' || path==='preferences') && document.readyState!=='complete' && !window.Telegram) {
+  if ((path.startsWith('queue') || path==='preferences') && document.readyState!=='complete' && !window.Telegram) {
     await new Promise(resolve=>window.addEventListener('load',resolve,{once:true}));
   }
   const initData = (window.Telegram && window.Telegram.WebApp.initData) || '';
@@ -1143,10 +1143,21 @@ async function screenRated() {
     picker,holder,curatorRules()];
 }
 
-async function screenCurator() {
+async function screenCurator(target) {
   document.title = `Оценка Куратора · ${BRAND}`;
   const holder = h('div',{'aria-live':'polite'});
   const settings = h('div',{class:'chips'});
+  function clearTarget() {
+    target=null;
+    history.replaceState(history.state,'',location.pathname+location.search+'#/curator');
+    current='curator';
+    if (visited.length) visited[visited.length-1]='curator';
+  }
+  const others=()=>h('button',{class:'chip',onclick:async()=>{
+    clearTarget();
+    try { draw(await curatorRequest('queue')); }
+    catch(e) { holder.replaceChildren(emptyState(e.message)); }
+  }},'К остальным работам');
   for (const [hidden,label] of [[true,'Скрыть мои оценки'],[false,'Показывать мои оценки']]) {
     const button=h('button',{class:'chip',onclick:async()=>{
       try { await curatorRequest('preferences',{hidden}); button.textContent='Сохранено'; responses.clear(); }
@@ -1154,7 +1165,10 @@ async function screenCurator() {
     }},label); settings.append(button);
   }
   function draw(data) {
-    if (!data.work) { holder.replaceChildren(emptyState('Спасибо за оценку. Больше работ на оценку нет.')); return; }
+    if (!data.work) {
+      holder.replaceChildren(emptyState(data.target_state==='unavailable' ? 'Работа не найдена или недоступна для оценки.' : 'Спасибо за оценку. Больше работ на оценку нет.'),...(data.target_state ? [others()] : []));
+      return;
+    }
     const work=data.work;
     let selected=null, confirming=false;
     const choices=h('div',{class:'ratingChoices',role:'group','aria-label':'Выберите медаль'});
@@ -1166,7 +1180,7 @@ async function screenCurator() {
       choices.querySelectorAll('button').forEach(b=>b.disabled=true);
       try {
         const next=await curatorRequest('queue',{work_id:work.id,level:selected});
-        responses.clear(); draw(next); holder.scrollIntoView({block:'start'});
+        clearTarget(); responses.clear(); draw(next); holder.scrollIntoView({block:'start'});
       } catch(e) { error.textContent=e.message; confirm.disabled=false; choices.querySelectorAll('button').forEach(b=>b.disabled=false); }
       finally { confirming=false; }
     }},'Подтвердить оценку');
@@ -1176,7 +1190,7 @@ async function screenCurator() {
         preview.textContent=`Ваша оценка: ${label}. После подтверждения откроется следующая работа.`;confirm.disabled=false;
       }},label);choices.append(button);
     }
-    holder.replaceChildren(h('p',{class:'chip'},`Ожидают оценки: ${data.pending}`),
+    holder.replaceChildren(h('p',{class:'chip'},data.pending===null ? 'Работа по ссылке' : `Ожидают оценки: ${data.pending}`),
       h('article',{class:'ratingPanel reviewWork'},
         h('header',{class:'reviewIdentity'},
           h('a',{href:work.author.telegram || `#/artist/${work.author.key}`,
@@ -1191,10 +1205,12 @@ async function screenCurator() {
         h('div',{class:'reviewPhotos'},work.photos.map(url=>h('img',{src:url,alt:work.author.name,onclick:()=>openLightbox([work],0)}))),
         work.post_url ? h('a',{class:'more reviewPost',href:work.post_url,target:'_blank',rel:'noopener'},'Пост в чате') : null,
         h('p',{class:'muted reviewPhotoHint'},`${work.photos.length} фото · ${work.photos.length>1 ? 'листайте по горизонтали · ' : ''}нажмите для увеличения`),
-        h('section',{class:'reviewRating'},h('h3',{},'Медаль за работу'),choices,preview,confirm,error)));
+        data.target_state==='self' || data.target_state==='rated'
+          ? h('section',{class:'reviewRating'},h('p',{},data.target_state==='self' ? 'Это ваша работа. Свою работу оценивать нельзя.' : 'Вы уже оценили эту работу. Оценка сохранена.'),others())
+          : h('section',{class:'reviewRating'},h('h3',{},'Медаль за работу'),choices,preview,confirm,error)));
   }
-  try { draw(await curatorRequest('queue')); }
-  catch(e) { holder.replaceChildren(emptyState(e.message)); }
+  try { draw(await curatorRequest('queue'+(target ? '?target='+encodeURIComponent(target) : ''))); }
+  catch(e) { holder.replaceChildren(emptyState(e.message),...(target ? [others()] : [])); }
   return [h('h1',{},'Оценка Куратора'),h('p',{class:'lead'},'Мастерство · подача · творческая идея · общее впечатление'),holder,settings,curatorRules()];
 }
 
@@ -1232,7 +1248,7 @@ async function screenThemes() {
 // ------------------------------------------------------------------- router
 const ROUTES = [
   [/^rated$/, screenRated, "rated"],
-  [/^curator$/, screenCurator, "curator"],
+  [/^curator(?:\/([^/]+))?$/, screenCurator, "curator"],
   [/^$/, screenHome, ""],
   [/^contests$/, screenContests, "contests"],
   [/^contest\/([A-Za-z0-9_.-]+)$/, screenContest, "contests"],
