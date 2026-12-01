@@ -129,14 +129,17 @@ def can_vote(entry, user_id):
 
 def work_token(entry, work_id):
     """Chat-scoped Telegram start payload (under Telegram's 64-character limit)."""
-    return 'cw_' + hashlib.sha256(str(entry).encode()).hexdigest()[:16] + '_' + str(work_id)
+    # Scope to the same normalized identity as the Hall database, not its display
+    # spelling. Ingestion, /start and the web app must all address the same store.
+    return 'cw_' + hall._key(entry) + '_' + str(work_id)
 
 
 def token_work_id(entry, token):
     if not isinstance(token, str) or not re.fullmatch(r'cw_[a-f0-9]{16}_-?[0-9]{1,20}', token):
         raise ValueError('Ссылка на работу недействительна.')
     work_id = token.rsplit('_', 1)[1]
-    if token != work_token(entry, work_id):
+    legacy = 'cw_' + hashlib.sha256(str(entry).encode()).hexdigest()[:16] + '_' + work_id
+    if token not in (work_token(entry, work_id), legacy):
         raise ValueError('Эта работа недоступна в этом чате.')
     return work_id
 

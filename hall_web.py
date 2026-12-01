@@ -1246,6 +1246,14 @@ async function screenThemes() {
 }
 
 // ------------------------------------------------------------------- router
+function routePath() {
+  // Telegram appends ?tgWebAppData=... to an existing fragment path. Those
+  // launch parameters belong to the SDK, never to the work token or navigation.
+  // Split before decoding: escaped question marks inside a path stay path data.
+  const path = location.hash.replace(/^#\/?/, "").split("?", 1)[0];
+  return /^tgWebApp\w*=/.test(path) ? "" : decodeURIComponent(path);
+}
+
 const ROUTES = [
   [/^rated$/, screenRated, "rated"],
   [/^curator(?:\/([^/]+))?$/, screenCurator, "curator"],
@@ -1260,7 +1268,7 @@ let current = null;
 const visited = [];   // the screens this visit has been through, for Telegram's back button
 
 async function route() {
-  const path = decodeURIComponent(location.hash.replace(/^#\/?/, ""));
+  const path = routePath();
   if (visited.length > 1 && visited[visited.length - 2] === path) visited.pop();
   else if (visited[visited.length - 1] !== path) visited.push(path);
   if (current !== null) scrolls.set(current, window.scrollY);
@@ -1307,7 +1315,7 @@ function closeLightbox(fromHistory) {
   strip.replaceChildren();
   if (!fromHistory) history.back();
   const telegram = tg();
-  if (telegram && telegram.BackButton && !location.hash.replace(/^#\/?/, "")) telegram.BackButton.hide();
+  if (telegram && telegram.BackButton && !routePath()) telegram.BackButton.hide();
 }
 
 function showWork(index) {
@@ -1373,7 +1381,7 @@ window.addEventListener("load", () => {
     if (telegram.BackButton) telegram.BackButton.onClick(() => {
       if (lbOpen || visited.length > 1) history.back(); else location.hash = "#/";
     });
-    if (location.hash.replace(/^#\/?/, "") && telegram.BackButton) telegram.BackButton.show();
+    if (routePath() && telegram.BackButton) telegram.BackButton.show();
   } catch (e) { /* an old client without these is still a browser */ }
 });
 if (BOT) {

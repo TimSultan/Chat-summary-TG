@@ -1463,6 +1463,17 @@ later changes to the top 15. Self-rating is prohibited.
   its private Mini App button retains the target in `/hall#/curator/<payload>` through
   Telegram authentication. The first signed queue request selects that work directly,
   regardless of queue order, and checks its chat, eligibility and current voting access.
+  Telegram adds launch parameters inside the fragment, for example
+  `#/curator/<payload>?tgWebAppData=...&tgWebAppVersion=...`. Hall separates that
+  query from the route before decoding it; otherwise the launch data becomes part
+  of the work token and causes «Ссылка на работу недействительна». Authentication
+  still uses the SDK's unchanged `Telegram.WebApp.initData`. Existing receipt buttons
+  work with this routing fix without resending receipts or changing their targets.
+  The chat hash uses the Hall store's identity (NFKC, trimmed, lower case), so different
+  spellings of the same store do not invalidate new links. Old raw-entry hashes remain
+  accepted for that configured entry; `/start` upgrades them to the Hall identity before
+  opening the Mini App. This does not equate usernames, titles and numeric chat IDs:
+  those still identify distinct stores unless they already share the Hall key.
   Authors see their work with a self-rating explanation; previously rated and unavailable
   works show their status and a button to the ordinary queue. Confirmation clears the
   target and renders the next work from the same POST response, without another GET.
