@@ -1428,8 +1428,19 @@ administrators can grant it to additional participants using **🎁 Выдать
 **🤫 Выдать без уведомления**. A manual grant gives immediate access to the same queue,
 also appears in `/stat`, the cabinet's badge list and the Hall, and remains after leaving
 the top 15. This role badge never stacks. **➖ Забрать у участника** removes badge and
-access (including automatic top-15 access) until the administrator grants it again.
+curator-only access (including automatic top-15 access) until the administrator grants it again.
 Its fixed system definition cannot be renamed or deleted.
+
+**Temporary open voting is enabled by default**, including when `CURATOR_VOTING_OPEN`
+is unset (or blank). Every authenticated Telegram user can open the queue and confirm
+ratings; this grants no badge or curator status and does not expand curator notices.
+To restore curator-only voting, set **`CURATOR_VOTING_OPEN=0`** in the deployment
+environment and **restart the bot and web processes**. Set `CURATOR_VOTING_OPEN=1` and
+restart to reopen it. With open voting disabled, the existing top-15, manual-grant and
+revocation rules apply. Switching either way preserves every SQLite vote, its inclusion
+in rating averages and counts, and published results, regardless of the voter's current
+role. Self-rating, immutable confirmations and work-medal rules remain unchanged.
+
 `CURATOR_CABINET_NOTICE=2026-12-01` opts into the one-time curator invitation for the
 updated cabinet. It freezes the current roster (including manual grants), sends a signed
 Mini App button plus the bot deep link, and records each outcome in `curator_notices`
@@ -1437,7 +1448,7 @@ inside the curator database. Restarts do not resend successful or uncertain deli
 Permissions are rechecked on every queue read and confirmation; previous votes survive
 later changes to the top 15. Self-rating is prohibited.
 
-- The bot's private cabinet and `/hall` show **Оценка Куратора (X)** with that curator's
+- The bot's private cabinet and `/hall` show **Оценка Куратора (X)** with that voter's
   remaining count. `/curator` or `/куратор` also opens it. The Mini App at `/hall#/curator`
   verifies Telegram initData. Select a medal and confirm: that response supplies the next
   work, without an extra HTTP request. Confirmations are immutable and idempotent across
@@ -1456,7 +1467,7 @@ later changes to the top 15. Self-rating is prohibited.
   Earlier historical posts remain in the artist's Hall profile, including artists who
   never entered a contest. An interrupted import retries without acknowledging completion.
 - A confirmed suggestion is 0 (no medal), 4 (bronze), 6 (silver), or 8 (gold). Five
-  independent curator votes publish a result; later votes recalculate it. From ten votes,
+  independent votes publish a result; later votes recalculate it. From ten votes,
   one uniquely lowest outlier is omitted. Reactions and comments add at most two points,
   one medal level: `min(2, engagement / (5 + 2 * curator_average))`. This is our published
   formula; P&P does not disclose theirs. Medal thresholds are 4/6/8. Community activity
