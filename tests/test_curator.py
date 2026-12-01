@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import os
 import sqlite3
 import tempfile
 import threading
@@ -39,6 +40,10 @@ def jpeg(color):
 
 class Store:
     def setup_store(self):
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CURATOR_VOTING_OPEN", None)
         self.temp = tempfile.TemporaryDirectory()
         self.patcher = patch('hall_of_fame._hall_dir', return_value=Path(self.temp.name) / 'hall')
         self.patcher.start()
@@ -50,7 +55,7 @@ class Store:
         hall._cache.clear()
         with patch('curator.now', return_value=START):
             curator.initialize(CHAT)
-        # Sixteen ranked artists: the sixteenth cannot vote, even on a forged URL.
+        # Sixteen ranked artists: the sixteenth has no automatic curator role.
         contest = hall.Contest('week', CHAT, works=[
             hall.Work(str(i), i, 20-i, i, f'Artist {i}') for i in range(1,17)])
         hall.save_contest(contest)
@@ -65,6 +70,79 @@ class CuratorStoreTests(Store, unittest.TestCase):
     def setUp(self):
         self.setup_store()
 
+    def test_open_by_default_without_role_badge_or_notice_expansion(self):
+        import curator_notices
+        self.add()
+        roster = stats.curator_ids(CHAT)
+        with patch('stats._save_custom_badge_data', wraps=stats._save_custom_badge_data) as saved:
+            for user in [16, 999]:
+                self.assertTrue(curator.can_vote(CHAT, user))
+                self.assertIsNotNone(curator.button(CHAT, user))
+                self.assertEqual(curator.queue(CHAT, user)['pending'], 1)
+                curator.queue(CHAT, user, vote=('100', 8))
+                self.assertFalse(curator.is_curator(CHAT, user))
+                self.assertNotIn('🎖 Куратор', [b.label for b in stats.custom_badges_for_user(CHAT, user)])
+            self.assertEqual(saved.call_count, 0)
+        self.assertEqual(stats.curator_ids(CHAT), roster)
+        self.assertEqual(stats.custom_badge_holder_count(CHAT, stats.CURATOR_BADGE_ID), 15)
+        self.assertEqual(set(curator_notices._prepare(CHAT)), roster)
+        self.assertFalse(hall_web.artist_payload(hall.snapshot(CHAT), '/hall', '16', None)['artist']['curator'])
+
+    def test_voting_flag_values_and_missing_identity(self):
+        for flag in ['', '1', 'true', 'yes', 'on', ' TRUE ']:
+            with self.subTest(flag=flag), patch.dict(os.environ, CURATOR_VOTING_OPEN=flag):
+                self.assertTrue(curator.can_vote(CHAT, 16))
+        for flag in ['0', 'false', 'no', 'off']:
+            with self.subTest(flag=flag), patch.dict(os.environ, CURATOR_VOTING_OPEN=flag):
+                self.assertFalse(curator.can_vote(CHAT, 16))
+                self.assertIsNone(curator.button(CHAT, 16))
+                self.assertTrue(curator.can_vote(CHAT, 1))
+        for user in [None, '', 0, -1, True, 'forged']:
+            with self.subTest(user=user):
+                self.assertFalse(curator.can_vote(CHAT, user))
+                self.assertIsNone(curator.button(CHAT, user))
+                with self.assertRaises(PermissionError):
+                    curator.queue(CHAT, user)
+
+    @patch.dict(os.environ, CURATOR_VOTING_OPEN='1')
+    def test_switching_access_preserves_votes_rating_counts_and_publication(self):
+        self.add()
+        for user in range(16, 21):
+            curator.queue(CHAT, user, vote=('100', 8))
+        def snapshot():
+            with curator.database(CHAT) as db:
+                return ([tuple(r) for r in db.execute('SELECT * FROM votes ORDER BY user_id')],
+                        db.execute("SELECT published_at FROM works WHERE id='100'").fetchone()[0])
+        before = snapshot()
+        self.assertEqual(len(before[0]), 5)
+        self.assertIsNotNone(before[1])
+        published = curator.gallery(CHAT, month='2026-12')
+        self.assertEqual(published['works'][0]['ratings'], 5)
+        self.assertEqual(published['works'][0]['rating']['score'], 8)
+        self.assertEqual(curator.artist_score(published['works'])['score'], 8)
+        with patch.dict(os.environ, CURATOR_VOTING_OPEN='0'):
+            for user in [16, 21]:
+                self.assertIsNone(curator.button(CHAT, user))
+                with self.assertRaises(PermissionError):
+                    curator.queue(CHAT, user)
+                with self.assertRaises(PermissionError):
+                    curator.queue(CHAT, user, vote=('100', 0))
+            self.assertEqual(curator.gallery(CHAT, month='2026-12'), published)
+            self.assertEqual(snapshot(), before)
+            # Real curators still contribute; the five ordinary users remain counted.
+            curator.queue(CHAT, 1, vote=('100', 0))
+            work = curator.gallery(CHAT, month='2026-12')['works'][0]
+            self.assertEqual((work['ratings'], work['rating']['score']), (6, 6.67))
+        self.assertIsNotNone(curator.button(CHAT, 16))
+        self.assertEqual(curator.queue(CHAT, 16), {'pending': 0, 'work': None})
+        curator.queue(CHAT, 16, vote=('100', 8))  # identical retry is harmless
+        with self.assertRaises(ValueError):
+            curator.queue(CHAT, 16, vote=('100', 0))
+        after = snapshot()
+        self.assertEqual([r for r in after[0] if r[1] != 1], before[0])
+        self.assertEqual(after[1], before[1])
+
+    @patch.dict(os.environ, CURATOR_VOTING_OPEN="0")
     def test_only_current_top_fifteen_receive_permission(self):
         self.assertTrue(curator.is_curator(CHAT, 1))
         self.assertTrue(curator.is_curator(CHAT, 15))
@@ -101,6 +179,7 @@ class CuratorStoreTests(Store, unittest.TestCase):
         self.assertTrue(profile['curator'])
         self.assertEqual(curator.queue(CHAT,100)['pending'],0)  # cannot assess own work
 
+    @patch.dict(os.environ, CURATOR_VOTING_OPEN="0")
     def test_revoke_removes_manual_and_automatic_roles_and_regrant_restores_access(self):
         for user in [1,16]:
             if user==16:
@@ -398,6 +477,54 @@ class CuratorApiTests(Store, AsyncTestCase):
     async def asyncTearDown(self):
         await self.client.close()
 
+    async def test_open_access_still_requires_auth_and_enforces_immutable_nonself_votes(self):
+        path = '/hall/api/curator/queue'
+        for headers in [{}, {'X-Telegram-Init-Data': _init_data(16) + 'forged'}]:
+            for method in ['get', 'post']:
+                response = await getattr(self.client, method)(path, headers=headers,
+                    **({'json': {'user_id': 16, 'work_id': '100', 'level': 8}} if method == 'post' else {}))
+                self.assertEqual(response.status, 401)
+        headers = {'X-Telegram-Init-Data': _init_data(16)}
+        response = await self.client.get(path, headers=headers)
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())['pending'], 2)
+        body = {'work_id': '100', 'level': 8}
+        original = curator.queue
+        loop_thread = threading.get_ident()
+        def checked(*args, **kwargs):
+            self.assertNotEqual(threading.get_ident(), loop_thread)
+            return original(*args, **kwargs)
+        with patch('curator.queue', side_effect=checked) as queued, \
+                patch('curator.database', wraps=curator.database) as opened:
+            response = await self.client.post(path, headers=headers, json=body)
+            self.assertEqual(response.status, 200)
+            next_work = await response.json()
+            self.assertEqual(queued.call_count, 1)
+            self.assertEqual(opened.call_count, 1)
+        self.assertEqual((next_work['pending'], next_work['work']['id']), (1, '101'))
+        self.assertIn('Server-Timing', response.headers)
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        response = await self.client.post(path, headers=headers, json=body)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.json(), next_work)
+        for user, level, expected in [(16, 0, 400), (100, 8, 403)]:
+            response = await self.client.post(path, json={
+                'init_data': _init_data(user), 'work_id': '100', 'level': level})
+            self.assertEqual(response.status, expected)
+            self.assertIn('Server-Timing', response.headers)
+            self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        with patch.dict(os.environ, CURATOR_VOTING_OPEN='0'):
+            for method in ['get', 'post']:
+                response = await getattr(self.client, method)(path, headers=headers,
+                    **({'json': {'work_id': '101', 'level': 8}} if method == 'post' else {}))
+                self.assertEqual(response.status, 403)
+                self.assertEqual(response.headers['Cache-Control'], 'no-store')
+                self.assertIn('Server-Timing', response.headers)
+        response = await self.client.get(path, headers=headers)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.json(), next_work)
+
+    @patch.dict(os.environ, CURATOR_VOTING_OPEN="0")
     async def test_authentication_and_top15_are_enforced(self):
         path='/hall/api/curator/queue'
         for method in ['get','post']:
@@ -423,6 +550,7 @@ class CuratorApiTests(Store, AsyncTestCase):
         self.assertEqual((data['pending'],data['work']['id']),(1,'101'))
         self.assertIn('Server-Timing',response.headers)
 
+    @patch.dict(os.environ, CURATOR_VOTING_OPEN="0")
     async def test_manual_badge_controls_signed_queue_and_vote_permissions_immediately(self):
         headers={'X-Telegram-Init-Data':_init_data(16)}
         response=await self.client.get('/hall/api/curator/queue',headers=headers)
@@ -598,6 +726,30 @@ class CuratorBotTests(Store, AsyncTestCase):
     async def asyncSetUp(self):
         self.setup_store()
 
+    async def test_open_voting_button_and_existing_bot_entry_points_for_ordinary_user(self):
+        import bot_listener
+        from tests.test_hall_command import FakeApi, _buttons, _cfg
+        self.add()
+        api = FakeApi()
+        keyboard = {'inline_keyboard': []}
+        await bot_listener._add_curator_button(CHAT, 16, keyboard)
+        self.assertEqual(keyboard['inline_keyboard'][0][0]['text'], '🎖 Оценка Куратора (1)')
+        for command in ['/curator', '/куратор']:
+            message = {'chat': {'id': 16, 'type': 'private'}, 'from': {'id': 16}, 'text': command}
+            await bot_listener.handle_curator_command(api, _cfg(), message, CHAT, 'testbot')
+            self.assertEqual(_buttons(api.sent[-1][1])[0]['web_app']['url'],
+                             'https://example.com/hall#/curator')
+        with patch.object(bot_listener, '_resolve_chat_id', new=AsyncMock(return_value=-100)), \
+                patch.object(bot_listener, '_can_manage_chat', new=AsyncMock(return_value=False)):
+            await bot_listener.handle_hall_command(api, None, _cfg(), dict(message, text='/hall'),
+                                                   CHAT, 'testbot', log=lambda *_: None)
+        self.assertIn('https://example.com/hall#/curator',
+                      [b.get('web_app', {}).get('url') for b in _buttons(api.sent[-1][1])])
+        with patch.dict(os.environ, CURATOR_VOTING_OPEN='0'):
+            keyboard = {'inline_keyboard': []}
+            await bot_listener._add_curator_button(CHAT, 16, keyboard)
+            self.assertEqual(keyboard['inline_keyboard'], [])
+
     async def test_bot_button_has_personal_pending_count(self):
         import bot_listener
         self.add()
@@ -609,6 +761,7 @@ class CuratorBotTests(Store, AsyncTestCase):
         await bot_listener._add_curator_button(CHAT,1,keyboard)
         self.assertEqual(keyboard['inline_keyboard'][0][0]['text'],'🎖 Оценка Куратора (0)')
 
+    @patch.dict(os.environ, CURATOR_VOTING_OPEN="0")
     async def test_bot_opens_webapp_for_curator_and_public_gallery_for_other_artist(self):
         import bot_listener
         from tests.test_hall_command import FakeApi

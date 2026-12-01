@@ -5,6 +5,7 @@ idempotent across tabs and restarts; contest records and their points are never 
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 from contextlib import contextmanager
@@ -112,6 +113,18 @@ def missing_media(entry):
 
 def is_curator(entry, user_id, snapshot=None):
     return str(user_id) in stats.curator_ids(entry, snapshot)
+
+
+def can_vote(entry, user_id):
+    """Voting permission for an authenticated Telegram user, separate from the badge.
+
+    Open by default. Read at each access check; changing a deployment's environment
+    requires restarting its processes. Never use this for role display or notices.
+    """
+    if not str(user_id).isdecimal() or int(user_id) <= 0:
+        return False
+    flag = os.getenv('CURATOR_VOTING_OPEN', '1').strip().lower()
+    return flag in ('', '1', 'true', 'yes', 'on') or is_curator(entry, user_id)
 
 
 def add_work(entry, *, work_id, author_id, name, username, text, posted_at,
@@ -232,7 +245,7 @@ def _queue(db, user_id, base, link):
 
 
 def queue(entry, user_id, base='/hall', link=None, vote=None):
-    if not is_curator(entry, user_id):
+    if not can_vote(entry, user_id):
         raise PermissionError('Оценивать работы могут кураторы: топ-15 холла и участники со значком «Куратор».')
     with database(entry) as db:
         if vote is not None:
@@ -257,7 +270,7 @@ def queue(entry, user_id, base='/hall', link=None, vote=None):
 
 
 def button(entry, user_id):
-    if not is_curator(entry, user_id):
+    if not can_vote(entry, user_id):
         return None
     with database(entry) as db:
         count = db.execute('''SELECT COUNT(*) FROM works w WHERE eligible=1 AND author_id!=?
