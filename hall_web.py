@@ -559,8 +559,14 @@ PAGE_HTML = r"""<!doctype html>
   .place.p1 { background: var(--gold); color: #2a1e00; }
   .place.p2 { background: var(--silver); color: #1d242c; }
   .place.p3 { background: var(--bronze); color: #2b1608; }
-  .votes { position: absolute; right: 8px; top: 8px; padding: 3px 9px; border-radius: 999px; background: rgba(0,0,0,.62);
-           font-size: 12px; font-weight: 700; }
+  .votes { padding: 10px 12px 8px; min-width: 0; }
+  .votes .ratingMain { display: flex; align-items: baseline; flex-wrap: wrap; gap: 7px; color: var(--fg);
+                       font-size: 30px; line-height: 1.15; }
+  .votes .ratingMain b { font-weight: 800; }
+  .votes .ratingMain .ratingMedal { font-size: 30px; line-height: 1; }
+  .votes .ratingMain .ratingScale { font-size: 18px; font-weight: 600; color: var(--muted); }
+  .votes .ratingCount { margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 1.35; }
+  .votes .ratingStatus { color: var(--muted); font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }
   .card .foot { display: flex; align-items: center; gap: 8px; padding: 10px; min-width: 0; }
   .card .foot .txt { min-width: 0; flex: 1; }
   .card .foot .n { font-weight: 700; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1089,16 +1095,20 @@ async function screenArtist(key) {
 }
 
 function ratingLabel(work) {
-  if (work.rating_hidden) return 'Оценка скрыта автором';
-  if (!work.rating) return work.historical ? 'Из архива · без оценки' : `${work.ratings} из 5 оценок`;
+  if (work.rating_hidden) return h('div',{class:'ratingStatus'},'Оценка скрыта автором');
+  if (!work.rating) return h('div',{class:'ratingStatus'},work.historical ? 'Из архива · без оценки' : `${work.ratings} из 5 оценок`);
   const r = work.rating;
-  return `${r.medal ? medal(r.medal) : '🎨'} ${r.score} / 10 · ${r.ratings} оценок`;
+  return h('div',{},
+    h('div',{class:'ratingMain'},
+      h('span',{class:'ratingMedal','aria-hidden':'true'},r.medal ? medal(r.medal) : '🎨'),
+      h('b',{},String(r.score)),h('span',{class:'ratingScale'},'/ 10')),
+    h('div',{class:'ratingCount'},`${r.ratings} ${plural(r.ratings,'оценка','оценки','оценок').replace(/^\d+ /,'')}`));
 }
 
 function paintedCard(work, list, index) {
   return h('article',{class:'card'},
-    h('div',{class:'pic',onclick:()=>openLightbox(list,index)},picture(work.thumb,work.author.name),
-      h('span',{class:'votes'},ratingLabel(work))),
+    h('div',{class:'pic',onclick:()=>openLightbox(list,index)},picture(work.thumb,work.author.name)),
+    h('div',{class:'votes'},ratingLabel(work)),
     h('a',{class:'foot',href:`#/artist/${work.author.key}`},avatar(work.author,'s'),
       h('div',{class:'txt'},h('div',{class:'n'},work.author.name),h('div',{class:'sub'},dayLabel(work.posted_at)))));
 }
