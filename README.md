@@ -1423,6 +1423,13 @@ An independent recognition system at `/hall#/rated`, inspired by
 [Putty & Paint](https://www.puttyandpaint.com/info/scores-and-ranks). It never changes
 weekly/monthly contest results, medals, or leaderboard points. The current top 15 artists
 in the contest leaderboard have a **🎖 Куратор** badge and permission to assess new works.
+The same functional badge is registered in the bot's `/badge` catalogue at startup:
+administrators can grant it to additional participants using **🎁 Выдать значок** or
+**🤫 Выдать без уведомления**. A manual grant gives immediate access to the same queue,
+also appears in `/stat`, the cabinet's badge list and the Hall, and remains after leaving
+the top 15. This role badge never stacks. **➖ Забрать у участника** removes badge and
+access (including automatic top-15 access) until the administrator grants it again.
+Its fixed system definition cannot be renamed or deleted.
 Permissions are rechecked on every queue read and confirmation; previous votes survive
 later changes to the top 15. Self-rating is prohibited.
 
@@ -1451,6 +1458,7 @@ later changes to the top 15. Self-rating is prohibited.
   their scores using the signed settings controls in the curator page, even if they do
   not have rating permission. Votes by individual curators are never public.
 
+Role grants and revocations live in the existing custom-badge store managed by `stats.py`.
 `curator.py` stores works, votes, preferences and the import cursor in
 `DATA_DIR/hall_of_fame/<chat key>/curator.sqlite3`; photos live under `media/curator/`.
 Every blocking database/image/response unit runs in a worker thread. Queue reads and

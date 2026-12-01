@@ -10,9 +10,10 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import hall_of_fame as hall
+import stats
 
 MIN_VOTES = 5
-CURATORS = 15
+CURATORS = stats.CURATOR_TOP
 LEVELS = {0: "Без медали", 4: "Бронза", 6: "Серебро", 8: "Золото"}
 
 
@@ -60,6 +61,7 @@ def database(entry):
 
 
 def initialize(entry):
+    stats.ensure_curator_badge(entry)
     with database(entry) as db:
         return db.execute("SELECT value FROM meta WHERE key='started_at'").fetchone()[0]
 
@@ -84,8 +86,7 @@ def missing_media(entry):
 
 
 def is_curator(entry, user_id, snapshot=None):
-    snapshot = snapshot or hall.snapshot(entry)
-    return any(a.author_id == int(user_id) for a in snapshot.artists[:CURATORS])
+    return str(user_id) in stats.curator_ids(entry, snapshot)
 
 
 def add_work(entry, *, work_id, author_id, name, username, text, posted_at,
@@ -207,7 +208,7 @@ def _queue(db, user_id, base, link):
 
 def queue(entry, user_id, base='/hall', link=None, vote=None):
     if not is_curator(entry, user_id):
-        raise PermissionError('Оценивать работы могут кураторы из топ-15 холла.')
+        raise PermissionError('Оценивать работы могут кураторы: топ-15 холла и участники со значком «Куратор».')
     with database(entry) as db:
         if vote is not None:
             work_id, level = vote

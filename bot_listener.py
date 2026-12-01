@@ -1236,20 +1236,13 @@ async def _award_badge_from_flow(
         targets = [targets]
     badge = None
     awarded, already = [], []
-    for target in targets:
+    results = await asyncio.to_thread(stats.give_custom_badges, flow['entry'], badge_id, targets,
+                                      flow['admin_id'], flow['admin_name'], stack=True)
+    for target, (badge, newly_awarded, count) in zip(targets, results):
         # A human pressing this button means "another one", so this is the ONE grant path
         # that stacks -- giving the same badge to somebody who already holds it now makes
         # it x2 rather than quietly doing nothing. The automatic awarders (quests, the
         # founder ceremony) deliberately do not pass this.
-        badge, newly_awarded, count = stats.give_custom_badge(
-            flow["entry"],
-            badge_id,
-            target["user_id"],
-            target["display_name"],
-            flow["admin_id"],
-            flow["admin_name"],
-            stack=True,
-        )
         target = {**target, "badge_count": count}
         (awarded if newly_awarded else already).append(target)
 
@@ -1367,6 +1360,11 @@ async def handle_badge_callback(
         return
 
     await api.answer_callback_query(callback_id)
+    if badge_id == stats.CURATOR_BADGE_ID and action in ('rename', 'del', 'delok'):
+        await api.send_message(flow['chat_id'],
+            '🎖 Куратор — системный значок с правом оценки работ. Его можно выдать или забрать у участника.',
+            reply_markup=_badge_menu_keyboard(flow_id), parse_mode=None)
+        return
     if action == "menu":
         # Every screen below the root comes back here. The step's half-finished state goes
         # with it, so the menu is a real starting point rather than the same dead end
@@ -1399,7 +1397,7 @@ async def handle_badge_callback(
     # the group, which the flow carries from this point on.
     if action in ("list", "listq"):
         flow["silent"] = action == "listq"
-        badges = stats.list_custom_badges(flow["entry"])
+        badges = await asyncio.to_thread(stats.list_custom_badges, flow["entry"])
         if not badges:
             await api.send_message(
                 flow["chat_id"],
@@ -1448,7 +1446,9 @@ async def handle_badge_callback(
 
     # Pick a badge for renaming or either of the two destructive actions.
     if action in ("renlist", "dellist", "revlist"):
-        badges = stats.list_custom_badges(flow["entry"])
+        badges = await asyncio.to_thread(stats.list_custom_badges, flow["entry"])
+        if action != "revlist":
+            badges = [b for b in badges if b.badge_id != stats.CURATOR_BADGE_ID]
         if not badges:
             await api.send_message(
                 flow["chat_id"], "Пока нет пользовательских значков.",
@@ -1539,7 +1539,7 @@ async def handle_badge_callback(
         return
 
     if action == "delok" and badge_id:
-        deleted = stats.delete_custom_badge(flow["entry"], badge_id)
+        deleted = await asyncio.to_thread(stats.delete_custom_badge, flow["entry"], badge_id)
         await api.send_message(
             flow["chat_id"],
             f"Значок {deleted.label} удалён." if deleted else "Этот значок уже удалён.",
@@ -1594,7 +1594,7 @@ async def _revoke_badge_from_flow(api: TelegramBotAPI, flow: dict, flow_id: str,
     Deliberately NOT announced in the group: an award is good news worth sharing, having
     one taken away is not something to publish about somebody.
     """
-    revoked = stats.revoke_custom_badge_from(flow["entry"], badge_id, user_ids)
+    revoked = await asyncio.to_thread(stats.revoke_custom_badge_from, flow["entry"], badge_id, user_ids)
     if revoked is not None:
         badge, _, left = revoked
         await api.send_message(
@@ -1603,7 +1603,7 @@ async def _revoke_badge_from_flow(api: TelegramBotAPI, flow: dict, flow_id: str,
             reply_to_message_id=reply_to_message_id, parse_mode=None,
         )
         return
-    held = stats.custom_badges_held(flow["entry"], user_ids) if offer_held else []
+    held = await asyncio.to_thread(stats.custom_badges_held, flow["entry"], user_ids) if offer_held else []
     if not held:
         await api.send_message(
             flow["chat_id"],
@@ -1681,7 +1681,7 @@ async def handle_badge_text_input(
     if flow["awaiting"] == "create_spec":
         try:
             emoji, name = stats.parse_custom_badge_spec(text)
-            badge = stats.create_custom_badge(
+            badge = await asyncio.to_thread(stats.create_custom_badge,
                 flow["entry"], emoji, name, flow["admin_id"], flow["admin_name"]
             )
         except ValueError as e:
@@ -1705,7 +1705,7 @@ async def handle_badge_text_input(
 
     if flow["awaiting"] == "rename_name":
         try:
-            badge = stats.rename_custom_badge(
+            badge = await asyncio.to_thread(stats.rename_custom_badge,
                 flow["entry"], flow["selected_badge_id"], text
             )
             if badge is None:
@@ -7705,7 +7705,7 @@ async def handle_curator_command(api, cfg, message, entry, bot_username=None, lo
         return
     button = await asyncio.to_thread(curator.button, entry, (message.get('from') or {}).get('id'))
     if not button:
-        await api.send_message(chat['id'], 'Оценивать работы могут кураторы из топ-15 холла.', reply_markup={
+        await api.send_message(chat['id'], 'Оценивать работы могут кураторы: топ-15 холла и участники со значком «Куратор».', reply_markup={
             'inline_keyboard': [[{'text':'🎖 Медали кураторов', 'url':url+'#/rated'}]]})
         return
     await api.send_message(chat['id'], '🎖 Выбери медаль и подтверди оценку — следующая работа откроется сразу.',

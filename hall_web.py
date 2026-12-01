@@ -29,6 +29,7 @@ from aiohttp import web
 import hall_of_fame
 import curator
 import curator_web
+import stats
 import voting
 
 ROUTE_PREFIX = "/hall"
@@ -171,13 +172,14 @@ def _score(score: hall_of_fame.Score) -> dict:
     }
 
 
-def _artist_summary(base: str, artist: hall_of_fame.Artist, rank: int) -> dict:
+def _artist_summary(base: str, artist: hall_of_fame.Artist, rank: int, curator_keys=None) -> dict:
     newest_contest, newest_work = artist.entries[0]
     best = next(((c, w) for c, w in artist.entries if c.winner() is w), None) or (newest_contest, newest_work)
     payload = _author(base, artist.author_id, artist.name, artist.username)
     payload.update({
         "rank": rank,
-        "curator": rank <= curator.CURATORS and artist.author_id is not None,
+        "curator": (rank <= curator.CURATORS and artist.author_id is not None
+                    if curator_keys is None else artist.key in curator_keys),
         # What the leaderboard is ranked by (hall_of_fame._rank); the medals break a tie.
         "points": artist.score().points,
         "works": len(artist.entries),
@@ -196,6 +198,7 @@ def _artist_summary(base: str, artist: hall_of_fame.Artist, rank: int) -> dict:
 
 def overview_payload(hall: hall_of_fame.Hall, base: str, bot: str = "") -> dict:
     winners = [c for c in hall.contests if c.winner() is not None]
+    curator_keys = stats.curator_ids(hall.contests[0].entry, hall) if hall.contests else set()
     return {
         "brand": HALL_BRAND,
         "bot": bot or None,
@@ -206,7 +209,7 @@ def overview_payload(hall: hall_of_fame.Hall, base: str, bot: str = "") -> dict:
             "themes": sum(1 for c in hall.contests if _kind(c) == "theme"),
         },
         "latest": [_contest_summary(base, c) for c in winners[:OVERVIEW_WINNERS]],
-        "artists": [_artist_summary(base, a, rank) for rank, a in enumerate(hall.artists[:OVERVIEW_ARTISTS], start=1)],
+        "artists": [_artist_summary(base, a, rank, curator_keys) for rank, a in enumerate(hall.artists[:OVERVIEW_ARTISTS], start=1)],
         "scoring": scoring_rules(),
         "themes": [_contest_summary(base, c) for c in hall.contests if _kind(c) == "theme"],
     }
@@ -226,9 +229,11 @@ def contest_payload(hall: hall_of_fame.Hall, base: str, contest_id: str, link_ba
 
 
 def artists_payload(hall: hall_of_fame.Hall, base: str, entry: str = '') -> dict:
-    return {"artists": [_artist_summary(base, a, rank) for rank, a in enumerate(hall.artists, start=1)],
+    entry = entry or (hall.contests[0].entry if hall.contests else '')
+    curator_keys = stats.curator_ids(entry, hall)
+    return {"artists": [_artist_summary(base, a, rank, curator_keys) for rank, a in enumerate(hall.artists, start=1)],
             "scoring": scoring_rules(),
-            "painters": [a for a in curator.painters(entry, base) if a['key'] not in hall.by_key]}
+            "painters": [dict(a, curator=a['key'] in curator_keys) for a in curator.painters(entry, base) if a['key'] not in hall.by_key]}
 
 
 def artist_payload(hall: hall_of_fame.Hall, base: str, key: str, link_base: str | None,
@@ -239,13 +244,14 @@ def artist_payload(hall: hall_of_fame.Hall, base: str, key: str, link_base: str 
         if not portfolio['works']:
             return None
         newest = portfolio['works'][0]['author']
-        return {'artist': dict(newest, rank=None, curator=False, points=0, works=0, wins=0,
+        return {'artist': dict(newest, rank=None, curator=curator.is_curator(entry, int(key), hall), points=0, works=0, wins=0,
                                podiums=0, gold=0, silver=0, bronze=0, votes=0, badges=[],
                                score=dict(points=0, medals=[], contests=0, participation=0),
                                entries=[], painted=portfolio['works'],
                                curator_score=curator.artist_score(portfolio['works']))}
     rank = hall.artists.index(artist) + 1
-    payload = _artist_summary(base, artist, rank)
+    entry = artist.entries[0][0].entry
+    payload = _artist_summary(base, artist, rank, stats.curator_ids(entry, hall))
     payload["score"] = _score(artist.score())
     payload["entries"] = [
         dict(_work_full(base, contest, work, link_base),
@@ -254,7 +260,6 @@ def artist_payload(hall: hall_of_fame.Hall, base: str, key: str, link_base: str 
              contest_works=len(contest.works))
         for contest, work in artist.entries
     ]
-    entry = artist.entries[0][0].entry
     painted = curator.gallery(entry, base, link_base, author=artist.author_id)['works'] if artist.author_id is not None else []
     payload['painted'] = painted
     payload['curator_score'] = curator.artist_score(painted)
@@ -870,7 +875,7 @@ function artistRow(artist) {
     h("span", {class: rk}, artist.rank),
     avatar(artist, "m"),
     h("div", {class: "who"},
-      h("div", {class: "n"}, artist.name, artist.curator ? h('span', {class:'tag',title:'Куратор: топ-15 холла'}, ' 🎖 Куратор') : null),
+      h("div", {class: "n"}, artist.name, artist.curator ? h('span', {class:'tag',title:'Куратор: может оценивать #япокрасил'}, ' 🎖 Куратор') : null),
       h("div", {class: "b"}, badgeLine(artist.badges) || (artist.username ? "@" + artist.username : worksLabel(artist.works)))),
     h("div", {class: "nums"},
       h("div", {class: "pts", title: `Очки: ${artist.points}`}, h("b", {}, artist.points), pointsLabel(artist.points).replace(/^\d+ /, "")),
@@ -1090,7 +1095,7 @@ function paintedCard(work, list, index) {
 
 function curatorRules() {
   return h('details',{class:'ratingPanel',style:'margin-top:18px'},h('summary',{},'Как работают оценки и медали'),
-    h('p',{},'Топ-15 конкурсного рейтинга получает значок куратора. Каждый куратор оценивает работу один раз; свои работы оценивать нельзя. В очередь идут только новые #япокрасил с изображениями после запуска системы. Архив доступен в профилях.'),
+    h('p',{},'Топ-15 конкурсного рейтинга получает значок куратора. Администратор может выдать этот значок другим участникам через бота. Каждый куратор оценивает работу один раз; свои работы оценивать нельзя. В очередь идут только новые #япокрасил с изображениями после запуска системы. Архив доступен в профилях.'),
     h('p',{},'Оценивайте мастерство, подачу, творческую идею и общее впечатление. Уровни: без медали — 0, бронза — 4, серебро — 6, золото — 8. После 5 подтверждённых оценок результат публикуется; последующие оценки его пересчитывают. От 10 оценок одна самая низкая исключается, если отличается от остальных.'),
     h('p',{},'Реакции и комментарии к исходному посту добавляют до 2 баллов — одного уровня медали. Бонус = минимум из 2 и числа реакций и комментариев / (5 + 2 × средняя оценка). Для высокой оценки бонус набрать сложнее. Пороги медалей: бронза 4+, серебро 6+, золото 8+. Активность обновляется в фоне каждые 5 минут.'),
     h('p',{},'Рейтинг покраса в профиле — среднее оценённых работ. Звания: начинающий, художник (4+), эксперт (6+), мастер (8+). Эти медали и звания считаются отдельно от итогов недели и месяца. Можно скрыть свои оценки в кабинете.'),

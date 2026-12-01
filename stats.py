@@ -63,10 +63,12 @@ import json
 import os
 import random
 import re
+import threading
 import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from functools import wraps
 from html import escape
 from pathlib import Path
 
@@ -254,6 +256,10 @@ REPUTATION_TIERS = (
 # Custom badges are deliberately bounded because Telegram inline keyboards allow at
 # most 100 buttons. Fifty leaves comfortable room for navigation/menu buttons later.
 MAX_CUSTOM_BADGES = 50
+CURATOR_BADGE_ID = "curator"
+CURATOR_BADGE_EMOJI = "🎖"
+CURATOR_BADGE_NAME = "Куратор"
+CURATOR_TOP = 15
 CUSTOM_BADGE_NAME_MAX_CHARS = 40
 CUSTOM_BADGE_STORE_VERSION = 1
 # 2 added the showcase-post refs (see BEST_WORK_HASHTAGS/WORKPLACE_HASHTAGS). Bumping
@@ -1080,6 +1086,17 @@ def _empty_custom_badge_data() -> dict:
     return {"version": CUSTOM_BADGE_STORE_VERSION, "badges": {}, "assignments": {}}
 
 
+_custom_badge_lock = threading.RLock()
+
+
+def _badge_mutation(function):
+    @wraps(function)
+    def mutate(*args, **kwargs):
+        with _custom_badge_lock:
+            return function(*args, **kwargs)
+    return mutate
+
+
 def _load_custom_badge_data(entry: str) -> dict:
     path = _custom_badges_path(entry)
     if not path.exists():
@@ -1097,6 +1114,53 @@ def _save_custom_badge_data(entry: str, data: dict) -> None:
     path = _custom_badges_path(entry)
     data["version"] = CUSTOM_BADGE_STORE_VERSION
     _write_json_atomic(path, data)
+
+
+def curator_badge() -> Badge:
+    return Badge(CURATOR_BADGE_ID, CURATOR_BADGE_EMOJI, CURATOR_BADGE_NAME,
+                 "может оценивать работы #япокрасил", custom=True)
+
+
+@_badge_mutation
+def ensure_curator_badge(entry: str) -> Badge:
+    """Register the functional badge once at startup, outside request rendering."""
+    data = _load_custom_badge_data(entry)
+    if CURATOR_BADGE_ID not in data["badges"]:
+        data["badges"][CURATOR_BADGE_ID] = {
+            "id": CURATOR_BADGE_ID, "emoji": CURATOR_BADGE_EMOJI, "name": CURATOR_BADGE_NAME,
+            "created_at": app_now().isoformat(), "created_by_id": "bot", "created_by_name": "ЕПХ-бот",
+        }
+        _save_custom_badge_data(entry, data)
+    return curator_badge()
+
+
+def _curator_ids_for(entry: str, data: dict, hall=None) -> set[str]:
+    if hall is None:
+        import hall_of_fame
+        hall = hall_of_fame.snapshot(entry)
+    automatic = {str(a.author_id) for a in hall.artists[:CURATOR_TOP] if a.author_id is not None}
+    manual = {str(uid) for uid, assigned in data["assignments"].items() if CURATOR_BADGE_ID in assigned}
+    return (automatic | manual) - set(data.get("curator_revoked", {}))
+
+
+def curator_ids(entry: str, hall=None) -> set[str]:
+    """One badge-store read for all role checks in a response. No writes on reads."""
+    try:
+        data = _load_custom_badge_data(entry)
+    except (json.JSONDecodeError, OSError, ValueError):
+        return set()
+    return _curator_ids_for(entry, data, hall)
+
+
+def _revoke_curator_from(entry: str, data: dict, user_ids) -> str | None:
+    holders = _curator_ids_for(entry, data)
+    for user_id in dict.fromkeys(str(uid) for uid in user_ids if uid is not None):
+        if user_id in holders:
+            data["assignments"].get(user_id, {}).pop(CURATOR_BADGE_ID, None)
+            # Explicit removal also revokes an automatic top-15 role until re-granted.
+            data.setdefault("curator_revoked", {})[user_id] = app_now().isoformat()
+            return user_id
+    return None
 
 
 # Emoji that are punctuation or digits by Unicode category and so are invisible to the
@@ -1178,9 +1242,12 @@ def custom_badge_holder_count(entry: str, badge_id: str) -> int:
         data = _load_custom_badge_data(entry)
     except (json.JSONDecodeError, OSError, ValueError):
         return 0
+    if badge_id == CURATOR_BADGE_ID:
+        return len(_curator_ids_for(entry, data))
     return sum(1 for assigned in data["assignments"].values() if badge_id in assigned)
 
 
+@_badge_mutation
 def delete_custom_badge(entry: str, badge_id: str) -> Badge | None:
     """Remove a custom badge definition AND every assignment of it.
 
@@ -1189,6 +1256,8 @@ def delete_custom_badge(entry: str, badge_id: str) -> Badge | None:
     would still count towards somebody's collection total and would come back to life if
     a new badge were ever created with the same id. Returns the deleted badge, or None if
     it was already gone."""
+    if badge_id == CURATOR_BADGE_ID:
+        raise ValueError("Системный значок куратора нельзя удалить. Его можно забрать у участника.")
     try:
         data = _load_custom_badge_data(entry)
     except (json.JSONDecodeError, OSError, ValueError):
@@ -1231,6 +1300,7 @@ def split_custom_badge_label(text: str, current_emoji: str) -> tuple[str, str]:
     return str(current_emoji or ""), _normalise_custom_badge_name(stripped)
 
 
+@_badge_mutation
 def rename_custom_badge(entry: str, badge_id: str, text: str) -> Badge | None:
     """Rename a definition without replacing its id or any holder assignments.
 
@@ -1241,6 +1311,8 @@ def rename_custom_badge(entry: str, badge_id: str, text: str) -> Badge | None:
     old picture still stuck to the front of it. Sending the name alone still keeps the
     current emoji, so nobody's habit breaks.
     """
+    if badge_id == CURATOR_BADGE_ID:
+        raise ValueError("Системный значок куратора нельзя переименовать.")
     data = _load_custom_badge_data(entry)
     record = data["badges"].get(str(badge_id))
     if record is None:
@@ -1268,6 +1340,7 @@ def rename_custom_badge(entry: str, badge_id: str, text: str) -> Badge | None:
     )
 
 
+@_badge_mutation
 def revoke_custom_badge(entry: str, badge_id: str, user_id: int | str) -> Badge | None:
     """Take one badge away from one member, leaving the definition in place. Returns the
     badge, or None when that member did not have it."""
@@ -1275,6 +1348,11 @@ def revoke_custom_badge(entry: str, badge_id: str, user_id: int | str) -> Badge 
         data = _load_custom_badge_data(entry)
     except (json.JSONDecodeError, OSError, ValueError):
         return None
+    if badge_id == CURATOR_BADGE_ID:
+        if _revoke_curator_from(entry, data, [user_id]) is None:
+            return None
+        _save_custom_badge_data(entry, data)
+        return curator_badge()
     assigned = data["assignments"].get(str(user_id)) or {}
     held = assigned.get(badge_id)
     if held is None:
@@ -1318,6 +1396,7 @@ def _custom_badge(record: dict) -> Badge:
     )
 
 
+@_badge_mutation
 def revoke_custom_badge_from(entry: str, badge_id: str, user_ids) -> tuple[Badge, str, int] | None:
     """Take one `badge_id` off whichever of `user_ids` holds it: (badge, holder's id, how
     many they have left), or None when none of them does.
@@ -1335,6 +1414,12 @@ def revoke_custom_badge_from(entry: str, badge_id: str, user_ids) -> tuple[Badge
         data = _load_custom_badge_data(entry)
     except (json.JSONDecodeError, OSError, ValueError):
         return None
+    if badge_id == CURATOR_BADGE_ID:
+        user_id = _revoke_curator_from(entry, data, user_ids)
+        if user_id is None:
+            return None
+        _save_custom_badge_data(entry, data)
+        return curator_badge(), user_id, 0
     selected = data["badges"].get(badge_id)
     badge_ids = [badge_id]
     if selected is not None:
@@ -1370,12 +1455,15 @@ def custom_badges_held(entry: str, user_ids) -> list[Badge]:
         data = _load_custom_badge_data(entry)
     except (json.JSONDecodeError, OSError, ValueError):
         return []
+    user_ids = list(dict.fromkeys(str(u) for u in user_ids if u is not None))
     held: dict[str, Badge] = {}
-    for user_id in dict.fromkeys(str(u) for u in user_ids if u is not None):
+    for user_id in user_ids:
         for badge_id in (data["assignments"].get(user_id) or {}):
             record = data["badges"].get(badge_id)
             if record is not None and badge_id not in held:
                 held[badge_id] = _custom_badge(record)
+    if set(user_ids) & _curator_ids_for(entry, data):
+        held[CURATOR_BADGE_ID] = curator_badge()
     return list(held.values())
 
 
@@ -1394,6 +1482,7 @@ def list_custom_badges(entry: str) -> list[Badge]:
     ]
 
 
+@_badge_mutation
 def create_custom_badge(
     entry: str,
     emoji: str,
@@ -1438,6 +1527,7 @@ FOUNDER_BADGE_EMOJI = "🌱"
 FOUNDER_BADGE_NAME = "Основатель"
 
 
+@_badge_mutation
 def ensure_founder_badge(entry: str) -> Badge:
     """Create the founder badge if it isn't there yet, with a FIXED id so the ceremony
     can hand it out without an administrator having to create it first.
@@ -1515,6 +1605,7 @@ def stacked_badge_name(name: str, count: int) -> str:
     return f"{name} ×{count}" if count > 1 else name
 
 
+@_badge_mutation
 def give_custom_badge(
     entry: str,
     badge_id: str,
@@ -1537,12 +1628,40 @@ def give_custom_badge(
     announcement says what the badge is, and the reply to the admin says how many.
     """
     data = _load_custom_badge_data(entry)
+    result = _give_custom_badge_for(data, badge_id, user_id, user_display_name, giver_id, giver_name, stack)
+    if result[1]:
+        _save_custom_badge_data(entry, data)
+    return result
+
+
+@_badge_mutation
+def give_custom_badges(entry: str, badge_id: str, targets: list[dict], giver_id, giver_name: str,
+                       stack: bool = False) -> list[tuple[Badge, bool, int]]:
+    """One load and at most one save for an administrator's whole recipient list."""
+    data = _load_custom_badge_data(entry)
+    results = [_give_custom_badge_for(data, badge_id, t['user_id'], t['display_name'], giver_id, giver_name, stack)
+               for t in targets]
+    if any(result[1] for result in results):
+        _save_custom_badge_data(entry, data)
+    return results
+
+
+def _give_custom_badge_for(data, badge_id, user_id, user_display_name, giver_id, giver_name, stack):
     record = data["badges"].get(badge_id)
+    if badge_id == CURATOR_BADGE_ID and record is None:
+        record = data["badges"][badge_id] = {
+            "id": CURATOR_BADGE_ID, "emoji": CURATOR_BADGE_EMOJI, "name": CURATOR_BADGE_NAME,
+            "created_at": app_now().isoformat(), "created_by_id": "bot", "created_by_name": "ЕПХ-бот",
+        }
     if record is None:
         raise ValueError("Этот значок больше не существует.")
     user_assignments = data["assignments"].setdefault(str(user_id), {})
     held = user_assignments.get(badge_id)
     count = _badge_stack_count(held) if held is not None else 0
+    if badge_id == CURATOR_BADGE_ID:
+        stack = False  # A role has one badge; repeated admin taps must not stack it.
+        if data.get("curator_revoked", {}).pop(str(user_id), None) is not None or count > 1:
+            held, count = None, 0
     changed = held is None or stack
     if changed:
         count += 1
@@ -1554,7 +1673,6 @@ def give_custom_badge(
             "user_display_name": user_display_name,
             "count": count,
         }
-        _save_custom_badge_data(entry, data)
     badge = Badge(
         badge_id=record["id"],
         emoji=record["emoji"],
@@ -1589,6 +1707,11 @@ def custom_badges_for_user(entry: str, user_id: int | str) -> list[Badge]:
                     custom=True,
                 )
             )
+    # The same functional badge is shown for automatic and manual curators. Resolve
+    # from this already-loaded store, so /stat cannot disagree with the web permission.
+    badges = [b for b in badges if b.badge_id != CURATOR_BADGE_ID]
+    if str(user_id) in _curator_ids_for(entry, data):
+        badges.append(curator_badge())
     return badges
 
 

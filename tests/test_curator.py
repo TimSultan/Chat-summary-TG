@@ -20,6 +20,7 @@ import curator
 import curator_ingest
 import hall_of_fame as hall
 import hall_web
+import stats
 import vote_web
 from tests.async_case import AsyncTestCase
 from tests.test_vote_web import BOT_TOKEN, _init_data
@@ -38,10 +39,13 @@ def jpeg(color):
 class Store:
     def setup_store(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.patcher = patch('hall_of_fame._hall_dir', return_value=Path(self.temp.name))
+        self.patcher = patch('hall_of_fame._hall_dir', return_value=Path(self.temp.name) / 'hall')
         self.patcher.start()
+        stats_patcher = patch('stats._stats_dir', return_value=Path(self.temp.name) / 'stats')
+        stats_patcher.start()
         self.addCleanup(self.temp.cleanup)
         self.addCleanup(self.patcher.stop)
+        self.addCleanup(stats_patcher.stop)
         hall._cache.clear()
         with patch('curator.now', return_value=START):
             curator.initialize(CHAT)
@@ -68,6 +72,87 @@ class CuratorStoreTests(Store, unittest.TestCase):
             curator.queue(CHAT, 16)
         self.assertTrue(hall_web.artists_payload(hall.snapshot(CHAT), '/hall')['artists'][14]['curator'])
         self.assertFalse(hall_web.artists_payload(hall.snapshot(CHAT), '/hall')['artists'][15]['curator'])
+
+    def test_curator_badge_is_registered_and_top_fifteen_see_it_in_the_bot(self):
+        self.assertIn('🎖 Куратор',[b.label for b in stats.list_custom_badges(CHAT)])
+        self.assertIn('🎖 Куратор',[b.label for b in stats.custom_badges_for_user(CHAT,1)])
+        self.assertNotIn('🎖 Куратор',[b.label for b in stats.custom_badges_for_user(CHAT,16)])
+        self.assertEqual(stats.custom_badge_holder_count(CHAT,stats.CURATOR_BADGE_ID),15)
+        with patch('stats._save_custom_badge_data',wraps=stats._save_custom_badge_data) as saved:
+            stats.ensure_curator_badge(CHAT)
+            self.assertEqual(saved.call_count,0)
+
+    def test_manual_badge_grants_role_outside_top_fifteen_and_does_not_stack(self):
+        for _ in range(2):
+            badge,changed,count=stats.give_custom_badge(CHAT,stats.CURATOR_BADGE_ID,16,'Artist 16',1,'Admin',stack=True)
+            self.assertEqual(count,1)
+        self.assertFalse(changed)
+        self.assertTrue(curator.is_curator(CHAT,16))
+        self.assertEqual([b.label for b in stats.custom_badges_for_user(CHAT,16)],['🎖 Куратор'])
+        self.assertTrue(hall_web.artist_payload(hall.snapshot(CHAT),'/hall','16',None)['artist']['curator'])
+        self.assertEqual(stats.custom_badge_holder_count(CHAT,stats.CURATOR_BADGE_ID),16)
+
+    def test_manual_badge_without_contest_participation_also_opens_profile_and_queue(self):
+        self.add(author=100)
+        stats.give_custom_badge(CHAT,stats.CURATOR_BADGE_ID,100,'Painter',1,'Admin')
+        self.assertTrue(curator.is_curator(CHAT,100))
+        profile=hall_web.artist_payload(hall.snapshot(CHAT),'/hall','100',None,entry=CHAT)['artist']
+        self.assertTrue(profile['curator'])
+        self.assertEqual(curator.queue(CHAT,100)['pending'],0)  # cannot assess own work
+
+    def test_revoke_removes_manual_and_automatic_roles_and_regrant_restores_access(self):
+        for user in [1,16]:
+            if user==16:
+                stats.give_custom_badge(CHAT,stats.CURATOR_BADGE_ID,user,'Artist',1,'Admin')
+            badge,holder,left=stats.revoke_custom_badge_from(CHAT,stats.CURATOR_BADGE_ID,[999,user])
+            self.assertEqual((holder,left),(str(user),0))
+            self.assertFalse(curator.is_curator(CHAT,user))
+            self.assertNotIn('🎖 Куратор',[b.label for b in stats.custom_badges_for_user(CHAT,user)])
+            self.assertNotIn(stats.CURATOR_BADGE_ID,[b.badge_id for b in stats.custom_badges_held(CHAT,[user])])
+            with self.assertRaises(PermissionError):
+                curator.queue(CHAT,user)
+            curator.initialize(CHAT)
+            self.assertFalse(curator.is_curator(CHAT,user))
+            stats.give_custom_badge(CHAT,stats.CURATOR_BADGE_ID,user,'Artist',1,'Admin')
+            self.assertTrue(curator.is_curator(CHAT,user))
+
+    def test_only_the_functional_badge_grants_access(self):
+        other=stats.create_custom_badge(CHAT,'🏅','Куратор',1,'Admin')
+        stats.give_custom_badge(CHAT,other.badge_id,16,'Artist',1,'Admin')
+        self.assertFalse(curator.is_curator(CHAT,16))
+        with self.assertRaises(ValueError):
+            stats.delete_custom_badge(CHAT,stats.CURATOR_BADGE_ID)
+        with self.assertRaises(ValueError):
+            stats.rename_custom_badge(CHAT,stats.CURATOR_BADGE_ID,'Новое имя')
+
+    def test_manual_grant_pins_automatic_role_even_after_leaving_the_top(self):
+        empty=hall.build_hall([])
+        self.assertFalse(curator.is_curator(CHAT,1,empty))
+        stats.give_custom_badge(CHAT,stats.CURATOR_BADGE_ID,1,'Artist',1,'Admin')
+        self.assertTrue(curator.is_curator(CHAT,1,empty))
+
+    def test_artist_list_reads_badge_store_once_for_all_sixteen_artists(self):
+        with patch('stats._load_custom_badge_data',wraps=stats._load_custom_badge_data) as loaded:
+            hall_web.artists_payload(hall.snapshot(CHAT),'/hall',entry=CHAT)
+            self.assertEqual(loaded.call_count,1)
+
+    def test_bulk_badge_awards_load_once_and_save_once(self):
+        targets=[dict(user_id=i,display_name=f'Artist {i}') for i in range(100,130)]
+        with patch('stats._load_custom_badge_data',wraps=stats._load_custom_badge_data) as loaded, \
+                patch('stats._save_custom_badge_data',wraps=stats._save_custom_badge_data) as saved:
+            results=stats.give_custom_badges(CHAT,stats.CURATOR_BADGE_ID,targets,1,'Admin',stack=True)
+            self.assertEqual(loaded.call_count,1)
+            self.assertEqual(saved.call_count,1)
+        self.assertEqual(len(results),30)
+        self.assertEqual({r[2] for r in results},{1})
+        with patch('stats._save_custom_badge_data',wraps=stats._save_custom_badge_data) as saved:
+            stats.give_custom_badges(CHAT,stats.CURATOR_BADGE_ID,targets,1,'Admin',stack=True)
+            self.assertEqual(saved.call_count,0)
+
+    def test_parallel_manual_awards_preserve_every_recipient(self):
+        with ThreadPoolExecutor(max_workers=6) as workers:
+            list(workers.map(lambda user: stats.give_custom_badge(CHAT,stats.CURATOR_BADGE_ID,user,'Artist',1,'Admin'),range(100,120)))
+        self.assertTrue(set(map(str,range(100,120))).issubset(stats.curator_ids(CHAT)))
 
     def test_old_posts_are_portfolio_only_and_cutoff_survives_restart(self):
         self.add(posted='2026-10-01T00:00:00+00:00')
@@ -205,7 +290,7 @@ class CuratorStoreTests(Store, unittest.TestCase):
         self.add()
         curator.queue(CHAT,1,vote=('100',8))
         with tempfile.TemporaryDirectory() as destination:
-            archive, count=backup.build_backup({'hall_of_fame':Path(self.temp.name)},Path(destination))
+            archive, count=backup.build_backup({'hall_of_fame':hall._hall_dir()},Path(destination))
             self.assertEqual(count,2)  # one contest JSON and one SQLite snapshot
             with zipfile.ZipFile(archive) as zipped:
                 names=[n for n in zipped.namelist() if n.endswith('curator.sqlite3')]
@@ -263,6 +348,19 @@ class CuratorApiTests(Store, AsyncTestCase):
         data=await response.json()
         self.assertEqual((data['pending'],data['work']['id']),(1,'101'))
         self.assertIn('Server-Timing',response.headers)
+
+    async def test_manual_badge_controls_signed_queue_and_vote_permissions_immediately(self):
+        headers={'X-Telegram-Init-Data':_init_data(16)}
+        response=await self.client.get('/hall/api/curator/queue',headers=headers)
+        self.assertEqual(response.status,403)
+        stats.give_custom_badge(CHAT,stats.CURATOR_BADGE_ID,16,'Artist 16',1,'Admin')
+        response=await self.client.get('/hall/api/curator/queue',headers=headers)
+        self.assertEqual(response.status,200)
+        response=await self.client.post('/hall/api/curator/queue',headers=headers,json={'work_id':'100','level':8})
+        self.assertEqual(response.status,200)
+        stats.revoke_custom_badge(CHAT,stats.CURATOR_BADGE_ID,16)
+        response=await self.client.post('/hall/api/curator/queue',headers=headers,json={'work_id':'101','level':8})
+        self.assertEqual(response.status,403)
 
     async def test_gallery_is_public_and_validates_month(self):
         response=await self.client.get('/hall/api/curator/gallery?month=2026-12')
@@ -399,6 +497,58 @@ class CuratorBotTests(Store, AsyncTestCase):
         await bot_listener.handle_curator_command(api,cfg,dict(msg,**{'from':{'id':16}}),CHAT,'testbot')
         self.assertIn('топ-15',api.sent[-1][0])
         self.assertNotIn('web_app',api.sent[-1][1]['inline_keyboard'][0][0])
+
+    async def test_badge_admin_menu_lists_curator_and_grant_and_revoke_change_access(self):
+        import bot_listener
+        from tests.test_stats_gamification import FakeBotAPI
+        api=FakeBotAPI()
+        admin={'id':10,'first_name':'Admin'}
+        command={'message_id':1,'chat':{'id':10,'type':'private'},'from':admin,'text':'/badge'}
+        flows={}
+        await bot_listener.handle_badge_command(api,command,CHAT,-1001,flows)
+        flow_id=next(iter(flows))
+        message=api.sent[-1][0]
+        for action in ['list','listq','revlist']:
+            await bot_listener.handle_badge_callback(api,{'id':action,'from':admin,'message':message,
+                'data':bot_listener._badge_callback_data(action,flow_id)},flows)
+            buttons=[b for row in api.sent[-1][1]['reply_markup']['inline_keyboard'] for b in row]
+            self.assertIn('🎖 Куратор',[b['text'] for b in buttons])
+        flow=flows[flow_id]
+        flow['silent']=True
+        await bot_listener._award_badge_from_flow(api,flow,stats.CURATOR_BADGE_ID,
+            {'user_id':16,'display_name':'Artist 16'},message['message_id'])
+        self.assertTrue(curator.is_curator(CHAT,16))
+        self.assertIn('🎖 Куратор',api.sent[-1][0]['text'])
+        await bot_listener._revoke_badge_from_flow(api,flow,flow_id,stats.CURATOR_BADGE_ID,[16],
+            'Artist 16',message['message_id'])
+        self.assertFalse(curator.is_curator(CHAT,16))
+
+    async def test_stalled_badge_store_does_not_block_other_web_requests(self):
+        import bot_listener
+        from tests.test_stats_gamification import FakeBotAPI
+        entered,release=threading.Event(),threading.Event()
+        original=stats.give_custom_badges
+        def stalled(*args,**kwargs):
+            entered.set()
+            if not release.wait(10):
+                raise RuntimeError('test release missing')
+            return original(*args,**kwargs)
+        api=FakeBotAPI()
+        flow=dict(entry=CHAT,admin_id=10,admin_name='Admin',chat_id=10,silent=True)
+        app=vote_web.create_app(SimpleNamespace(telegram_bot_token=BOT_TOKEN),CHAT,lambda u:False,
+            log=lambda *_:None,attach=lambda a:hall_web.attach(a,CHAT,log=lambda *_:None))
+        async with TestClient(TestServer(app)) as client:
+            with patch('stats.give_custom_badges',side_effect=stalled):
+                award=asyncio.create_task(bot_listener._award_badge_from_flow(api,flow,stats.CURATOR_BADGE_ID,
+                    {'user_id':16,'display_name':'Artist 16'},1))
+                try:
+                    self.assertTrue(await asyncio.to_thread(entered.wait,5))
+                    response=await asyncio.wait_for(client.get('/hall'),5)
+                    self.assertEqual(response.status,200)
+                    self.assertFalse(award.done())
+                finally:
+                    release.set()
+                    await award
 
 
 if __name__ == '__main__':

@@ -911,7 +911,7 @@ async def _send_tree_digests(client, cfg, tz, stats_digest_queue, log=print) -> 
                     stats.mark_tree_digest_sent(entry, today)
                     log(f"[stats] planting for '{entry}' had no takers, still open")
                     continue
-                awarded = stats.award_founder_badges(entry)
+                awarded = await asyncio.to_thread(stats.award_founder_badges, entry)
                 stats.close_planting(entry)
                 stats.mark_tree_planted(entry, today)
                 # No picture on this one, nor on the planting post below: both run far past
