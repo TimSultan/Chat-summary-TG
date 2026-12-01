@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import json
 import os
 import sqlite3
 import tempfile
@@ -9,6 +10,7 @@ import threading
 import unittest
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -69,6 +71,14 @@ class Store:
 class CuratorStoreTests(Store, unittest.TestCase):
     def setUp(self):
         self.setup_store()
+
+    def test_work_links_accept_signed_album_ids_and_fit_telegram_start_limit(self):
+        for work_id in ['100','-9223372036854775808','9223372036854775807']:
+            token = curator.work_token(CHAT,work_id)
+            self.assertLessEqual(len(token),64)
+            self.assertEqual(curator.token_work_id(CHAT,token),work_id)
+            with self.assertRaises(ValueError):
+                curator.token_work_id('other-chat',token)
 
     def test_open_by_default_without_role_badge_or_notice_expansion(self):
         import curator_notices
@@ -465,6 +475,83 @@ class RatingBackfillTests(Store, unittest.TestCase):
 
 
 class CuratorApiTests(Store, AsyncTestCase):
+    async def test_live_receipt_to_specific_work_then_next_from_post(self):
+        import bot_listener
+        from tests.test_hall_command import _cfg
+        message = IngestionTests.message(self, mid=102)
+        client = SimpleNamespace(download_media=AsyncMock(return_value=jpeg('green')))
+        api = SimpleNamespace(get_me=AsyncMock(return_value={'username':'testbot'}), send_message=AsyncMock())
+        cfg = _cfg()
+        cfg.telegram_bot_token = 'test-token'
+        self.assertTrue(await curator_ingest.capture_live(client, -100123, CHAT, message, cfg, api=api))
+        args, kwargs = api.send_message.call_args
+        self.assertEqual(args, (-100123, 'Работа принята.'))
+        self.assertEqual(kwargs['reply_to_message_id'], 102)
+        button = kwargs['reply_markup']['inline_keyboard'][0][0]
+        self.assertEqual(button['text'], 'Оценить работу')
+        self.assertNotIn('web_app', button)
+        token = button['url'].split('?start=')[1]
+        cfg.listener_allowed_chats = []
+        cfg.stats_enabled = False
+        with patch.object(bot_listener, '_note_bot_user', new=AsyncMock()):
+            await bot_listener._dispatch_update({'message':{'message_id':1,
+                'chat':{'id':16,'type':'private'},'from':{'id':16},'text':'/start '+token}},
+                api,None,cfg,None,'testbot',1,set(),asyncio.Queue(),set(),CHAT,{},{},{},{},log=lambda *_:None)
+        url = api.send_message.call_args.kwargs['reply_markup']['inline_keyboard'][0][0]['web_app']['url']
+        self.assertEqual(url, 'https://example.com/hall#/curator/'+token)
+        path = '/hall/api/curator/queue'
+        headers = {'X-Telegram-Init-Data':_init_data(16)}
+        original_database = curator.database
+        reads, writes = [], []
+        @contextmanager
+        def measured_database(entry):
+            with original_database(entry) as db:
+                db.set_trace_callback(lambda sql: reads.append(sql) if sql.lstrip().upper().startswith('SELECT') else None)
+                yield db
+                writes.append(db.total_changes)
+        with patch('curator._queue', side_effect=AssertionError('ordinary queue must not load')), \
+                patch('curator.database', side_effect=measured_database) as opened:
+            response = await self.client.get(path+'?target='+token, headers=headers)
+            data = await response.json()
+            self.assertEqual(opened.call_count, 1)
+        self.assertEqual(len(reads),2)
+        self.assertEqual(writes,[0])
+        self.assertEqual((response.status, data['work']['id'], data['target_state']), (200, '102', 'ready'))
+        self.assertEqual(len(data['work']['photos']), 1)
+        self.assertIsNone(data['work']['rating'])
+        response = await self.client.post(path, headers=headers, json={'work_id':'102','level':8})
+        next_work = await response.json()
+        self.assertEqual(next_work['work']['id'], '100')
+        response = await self.client.post(path, headers=headers, json={'work_id':'102','level':8})
+        self.assertEqual(await response.json(), next_work)
+        with curator.database(CHAT) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM votes').fetchone()[0], 1)
+        for user, state in [(100,'self'), (16,'rated')]:
+            response = await self.client.get(path+'?target='+token, headers={'X-Telegram-Init-Data':_init_data(user)})
+            data = await response.json()
+            self.assertEqual((data['work']['id'],data['target_state']), ('102',state))
+
+    async def test_target_validation_access_and_missing_work(self):
+        path = '/hall/api/curator/queue?target='
+        for token, status in [(curator.work_token(CHAT,'999'),200),
+                              (curator.work_token('other-chat','100'),400), ('bad',400)]:
+            response = await self.client.get(path+token, headers={'X-Telegram-Init-Data':_init_data(16)})
+            self.assertEqual(response.status, status)
+            self.assertEqual(response.headers['Cache-Control'], 'no-store')
+            self.assertIn('Server-Timing', response.headers)
+            if status == 200:
+                self.assertEqual(await response.json(), {'pending':0,'work':None,'target_state':'unavailable'})
+        token = curator.work_token(CHAT,'100')
+        response = await self.client.get(path+token)
+        self.assertEqual(response.status, 401)
+        with patch.dict(os.environ, CURATOR_VOTING_OPEN='0'):
+            response = await self.client.get(path+token, headers={'X-Telegram-Init-Data':_init_data(16)})
+            self.assertEqual(response.status, 403)
+        with curator.database(CHAT) as db:
+            db.execute("UPDATE works SET eligible=0 WHERE id='100'")
+        response = await self.client.get(path+token, headers={'X-Telegram-Init-Data':_init_data(16)})
+        self.assertEqual((await response.json())['target_state'], 'unavailable')
+
     async def asyncSetUp(self):
         self.setup_store()
         self.add()
@@ -607,6 +694,83 @@ class CuratorApiTests(Store, AsyncTestCase):
 
 
 class IngestionTests(Store, AsyncTestCase):
+    async def test_reposts_forwards_and_other_tags_never_send_receipts(self):
+        self.add()
+        api = SimpleNamespace(get_me=AsyncMock(),send_message=AsyncMock())
+        cfg = SimpleNamespace(telegram_bot_token='test',webapp_public_url='https://example.com')
+        client = SimpleNamespace(download_media=AsyncMock(return_value=jpeg('red')))
+        forwarded = self.message(mid=102)
+        forwarded.fwd_from = object()
+        for message in [self.message(mid=101),forwarded,self.message(mid=103,text='#япокрасилстарое')]:
+            self.assertFalse(await curator_ingest.capture_live(client,-100123,CHAT,message,cfg,api=api))
+        self.assertEqual(api.send_message.await_count,0)
+        self.assertEqual(curator.queue(CHAT,1)['pending'],1)
+
+    async def test_live_album_parallel_events_and_restart_send_one_receipt(self):
+        one, two = self.message(text='',group=123), self.message(mid=101,group=123)
+        client = SimpleNamespace(get_messages=AsyncMock(return_value=[two,one]),
+            download_media=AsyncMock(side_effect=lambda *a, **k: jpeg('red' if a[0].id==100 else 'blue')))
+        api = SimpleNamespace(get_me=AsyncMock(return_value={'username':'testbot'}), send_message=AsyncMock())
+        cfg = SimpleNamespace(telegram_bot_token='test',webapp_public_url='https://example.com')
+        await asyncio.gather(*(curator_ingest.capture_live(client,-100123,CHAT,two,cfg,api=api) for _ in range(3)))
+        await curator_ingest.capture_live(client,-100123,CHAT,two,cfg,api=api)
+        self.assertEqual(api.send_message.await_count, 1)
+        self.assertEqual(api.send_message.call_args.kwargs['reply_to_message_id'],100)
+        self.assertEqual(curator.queue(CHAT,1)['pending'],1)
+        with curator.database(CHAT) as db:
+            self.assertEqual(db.execute("SELECT value FROM meta WHERE key='receipt:123'").fetchone()[0],'sent')
+
+    async def test_background_import_and_media_repair_never_get_live_receipts(self):
+        client = SimpleNamespace(download_media=AsyncMock(return_value=jpeg('red')))
+        message = self.message()
+        self.assertTrue(await curator_ingest.import_post(client,None,CHAT,message))
+        api = SimpleNamespace(get_me=AsyncMock(),send_message=AsyncMock())
+        cfg = SimpleNamespace(telegram_bot_token='test',webapp_public_url='https://example.com')
+        with curator.database(CHAT) as db:
+            photo = json.loads(db.execute('SELECT photos FROM works').fetchone()[0])[0]
+        (hall.media_dir(CHAT,'curator') / photo).unlink()
+        await curator_ingest.capture_live(client,-100123,CHAT,message,cfg,api=api)
+        self.assertEqual(api.send_message.await_count,0)
+        self.assertTrue((hall.media_dir(CHAT,'curator') / photo).is_file())
+
+    async def test_live_intent_survives_import_race_and_uncertain_send(self):
+        client = SimpleNamespace(download_media=AsyncMock(return_value=jpeg('red')))
+        message = self.message()
+        entered, release = asyncio.Event(), asyncio.Event()
+        sender = await message.get_sender()
+        async def stalled_sender():
+            entered.set()
+            await release.wait()
+            return sender
+        message.get_sender = stalled_sender
+        api = SimpleNamespace(get_me=AsyncMock(return_value={'username':'testbot'}),
+            send_message=AsyncMock(side_effect=RuntimeError('lost response')))
+        cfg = SimpleNamespace(telegram_bot_token='test',webapp_public_url='https://example.com')
+        live = asyncio.create_task(curator_ingest.capture_live(client,-100123,CHAT,message,cfg,log=lambda *_:None,api=api))
+        try:
+            await asyncio.wait_for(entered.wait(),5)
+            # The background importer wins the save while live waits on Telegram.
+            self.assertTrue(await curator_ingest.import_post(client,None,CHAT,self.message()))
+        finally:
+            release.set()
+            await live
+        await curator_ingest.capture_live(client,-100123,CHAT,message,cfg,api=api)
+        self.assertEqual(api.send_message.await_count,1)
+        self.assertEqual(curator.queue(CHAT,1)['pending'],1)
+        with curator.database(CHAT) as db:
+            self.assertEqual(db.execute("SELECT value FROM meta WHERE key='receipt:100'").fetchone()[0],'uncertain')
+
+    async def test_interrupted_claim_is_not_resent_after_restart(self):
+        curator.mark_live_work(CHAT,'100')
+        self.add()
+        self.assertEqual(curator.claim_receipt(CHAT,'100'),100)
+        api = SimpleNamespace(get_me=AsyncMock(),send_message=AsyncMock())
+        cfg = SimpleNamespace(telegram_bot_token='test',webapp_public_url='https://example.com')
+        client = SimpleNamespace(download_media=AsyncMock())
+        await curator_ingest.capture_live(client,-100123,CHAT,self.message(),cfg,api=api)
+        self.assertEqual(api.send_message.await_count,0)
+        self.assertEqual(curator.queue(CHAT,1)['pending'],1)
+
     async def asyncSetUp(self):
         self.setup_store()
 

@@ -1457,6 +1457,19 @@ later changes to the top 15. Self-rating is prohibited.
   one work; its caption can be on any photo. Forwarded posts, other tags and byte-identical
   reposts by the same author do not create a second entry. Image documents are supported.
   Live ingestion is independent of XP/rewards; background sync recovers missed posts.
+- A newly accepted live `#япокрасил` work receives one Bot API reply, **«Работа принята.»**,
+  with **«Оценить работу»**. An album receives one reply to its first message. The group
+  button uses `https://t.me/<bot>?start=cw_<chat hash>_<work id>`; after opening the bot,
+  its private Mini App button retains the target in `/hall#/curator/<payload>` through
+  Telegram authentication. The first signed queue request selects that work directly,
+  regardless of queue order, and checks its chat, eligibility and current voting access.
+  Authors see their work with a self-rating explanation; previously rated and unavailable
+  works show their status and a button to the ordinary queue. Confirmation clears the
+  target and renders the next work from the same POST response, without another GET.
+  Historical import, synchronization, reaction updates and media repair send no receipts.
+  Live intent and delivery claims persist in SQLite `meta`, including when an importer
+  saves concurrently. Claims precede delivery: a crash or ambiguous Bot API error leaves
+  an uncertain delivery that is never resent automatically. The saved work is retained.
 - The rating queue includes posts from **23 November 2026, 00:00 in `APP_TIMEZONE`**
   (the start of the previous calendar week when this backfill was requested). This fixed
   boundary survives restarts and never rolls forward. A one-time, transactional bulk
