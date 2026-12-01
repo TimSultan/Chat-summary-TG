@@ -7701,10 +7701,13 @@ async def handle_curator_command(api, cfg, message, entry, bot_username=None, lo
         return
     if target is not None:
         try:
-            curator.token_work_id(entry, target)
+            work_id = curator.token_work_id(entry, target)
         except ValueError as exc:
             await api.send_message(chat.get('id'), str(exc), parse_mode=None)
             return
+        # Upgrade a valid legacy payload before handing it to Hall, which may use
+        # another spelling of this same normalized store identity.
+        target = curator.work_token(entry, work_id)
         if chat.get('type') == 'private':
             # Preserve the target through Telegram authentication. The queue endpoint
             # rechecks permission and chat ownership; the link itself grants nothing.

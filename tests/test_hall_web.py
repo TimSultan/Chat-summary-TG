@@ -395,6 +395,31 @@ class MonthlyRoundPayloadTests(unittest.TestCase):
 class PageScriptSyntaxTests(unittest.TestCase):
     """One broken literal and the page opens blank while every route still answers 200."""
 
+    def test_router_separates_telegram_launch_parameters_from_paths(self):
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('node is not available')
+        source = hall_web.PAGE_HTML.split('function routePath() {', 1)[1].split('const ROUTES =', 1)[0]
+        script = r'''
+const assert=require('node:assert/strict');
+const location={hash:''};
+''' + '\nfunction routePath() {' + source + r'''
+const target='curator/cw_0123456789abcdef_-9223372036854775808';
+for (const [hash,path] of [
+  ['#/'+target,target],
+  ['#/'+target+'?tgWebAppData=query_id%3Dtest%26user%3D%7B%7D&tgWebAppVersion=8.0',target],
+  ['#tgWebAppData=query_id%3Dtest&tgWebAppVersion=8.0',''],
+  ['#/contest/week?tgWebAppData=query_id%3Dtest','contest/week'],
+  ['#/'+target+'=tampered',target+'=tampered'],
+  ['#/'+target+'%3Ftampered?tgWebAppData=query_id%3Dtest',target+'?tampered']
+]) {
+  location.hash=hash;
+  assert.equal(routePath(),path);
+}
+'''
+        result = subprocess.run([node, '-e', script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_curator_target_ui_uses_post_state_and_clears_initial_link(self):
         node = shutil.which('node')
         if node is None:

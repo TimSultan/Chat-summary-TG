@@ -1,10 +1,13 @@
 """Independent curator ratings: persistence, access, bounded work, ingestion and HTTP."""
 
 import asyncio
+import hashlib
 import io
 import json
 import os
+import shutil
 import sqlite3
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -475,6 +478,174 @@ class RatingBackfillTests(Store, unittest.TestCase):
 
 
 class CuratorApiTests(Store, AsyncTestCase):
+    async def telegram_launch_request(self, url, user):
+        """Run Hall's real router/request code with Telegram's launch fragment.
+
+        Telegram's urlAppendHashParams (telegram.org/js/telegram-web-app.js) adds
+        ?tgWebAppData=... to a path-only hash, or & after an existing hash query.
+        Use synthetic signed initData, and replay the captured request against aiohttp.
+        """
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('node is not available')
+        request_source = hall_web.PAGE_HTML.split('async function curatorRequest(', 1)[1].split('\nasync function screenRated()', 1)[0]
+        router_source = hall_web.PAGE_HTML.split('// ------------------------------------------------------------------- router', 1)[1].split('// ------------------------------------------------------------------- lightbox', 1)[0]
+        script = r'''
+const location=new URL(process.argv[1]);
+const fragment=location.hash.slice(1);
+location.hash += (/[=?]/.test(fragment)?'&':fragment?'?':'') + new URLSearchParams({tgWebAppData:process.argv[2],tgWebAppVersion:'8.0',tgWebAppPlatform:'android'});
+const window={Telegram:{WebApp:{initData:process.argv[2]}},scrollY:0,scrollTo(){}};
+const document={readyState:'complete',querySelectorAll:()=>[]};
+const PREFIX='/hall', scrolls=new Map(), tg=()=>window.Telegram.WebApp;
+const app={replaceChildren(){}},h=()=>({});
+const screenRated=()=>[],screenHome=()=>[],screenContests=()=>[],screenContest=()=>[],screenArtists=()=>[],screenArtist=()=>[],screenThemes=()=>[];
+let request;
+const fetch=async(url,options)=>{request={url,...options};return {ok:true,json:async()=>[]};};
+async function screenCurator(target) {
+  return curatorRequest('queue'+(target?'?target='+encodeURIComponent(target):''));
+}
+''' + '\nasync function curatorRequest(' + request_source + router_source + r'''
+route().then(()=>{
+  if (!request) throw Error('launch did not reach the curator queue');
+  process.stdout.write(JSON.stringify(request));
+}).catch(e=>{console.error(e);process.exitCode=1;});
+'''
+        init_data = _init_data(user)
+        result = await asyncio.to_thread(subprocess.run, [node, '-e', script, url, init_data],
+                                         capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        request = json.loads(result.stdout)
+        self.assertEqual(request['headers']['X-Telegram-Init-Data'], init_data)
+        return request
+
+    async def test_live_receipt_start_telegram_launch_selects_exact_work(self):
+        from tests.test_hall_command import _cfg
+        cfg = _cfg()
+        cfg.telegram_bot_token = 'test-token'
+        for index, grouped_id in enumerate([None, -9223372036854775808, 9223372036854775807]):
+            with self.subTest(grouped_id=grouped_id):
+                message = IngestionTests.message(self, mid=300+index*2, group=grouped_id)
+                group = [message]
+                if grouped_id is not None:
+                    group.append(IngestionTests.message(self, mid=message.id+1, text='', group=grouped_id))
+                client = SimpleNamespace(get_messages=AsyncMock(return_value=group),
+                    download_media=AsyncMock(return_value=jpeg(['green', 'yellow', 'purple'][index])))
+                api = SimpleNamespace(get_me=AsyncMock(return_value={'username': 'testbot'}), send_message=AsyncMock())
+                self.assertTrue(await curator_ingest.capture_live(client, -100123, CHAT, message, cfg, api=api))
+                token = api.send_message.call_args.kwargs['reply_markup']['inline_keyboard'][0][0]['url'].split('?start=')[1]
+                work_id = str(grouped_id or message.id)
+                # Include a previously sent payload from the original producer.
+                legacy = 'cw_' + hashlib.sha256(CHAT.encode()).hexdigest()[:16] + '_' + work_id
+                for start_token in dict.fromkeys([token, legacy]):
+                    for user, state in [(16, 'ready'), (100, 'self')]:
+                        call = await self.open_receipt(api, cfg, start_token, user=user)
+                        url = call.kwargs['reply_markup']['inline_keyboard'][0][0]['web_app']['url']
+                        request = await self.telegram_launch_request(url, user)
+                        response = await self.client.get(request['url'], headers=request['headers'])
+                        data = await response.json()
+                        self.assertEqual(response.status, 200, data)
+                        self.assertEqual((data['work']['id'], data['target_state']), (work_id, state))
+                        self.assertEqual(len(data['work']['photos']), len(group))
+                        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+                        self.assertIn('Server-Timing', response.headers)
+                response = await self.client.post('/hall/api/curator/queue',
+                    json={'init_data': _init_data(100), 'work_id': work_id, 'level': 8})
+                self.assertEqual(response.status, 403)
+                response = await self.client.post('/hall/api/curator/queue',
+                    json={'init_data': _init_data(16), 'work_id': work_id, 'level': 8})
+                self.assertEqual((await response.json())['work']['id'], '100')
+
+    async def open_receipt(self, api, cfg, token, *, entry=CHAT, user=16):
+        """Exercise the actual /start dispatcher and extract its Mini App target."""
+        import bot_listener
+        cfg.listener_allowed_chats = [entry]
+        cfg.stats_enabled = False
+        api.send_message.reset_mock()
+        with patch.object(bot_listener, '_note_bot_user', new=AsyncMock()):
+            await bot_listener._dispatch_update({'message': {'message_id': 1,
+                'chat': {'id': user, 'type': 'private'}, 'from': {'id': user}, 'text': '/start '+token}},
+                api, None, cfg, None, 'testbot', 1, set(), asyncio.Queue(), set(), entry,
+                {}, {}, {}, {}, log=lambda *_: None)
+        return api.send_message.call_args
+
+    async def test_receipt_start_album_range_and_same_hall_chat_representations(self):
+        from tests.test_hall_command import _cfg
+        # Hall treats these as the same store; receipt validation must agree.
+        ingestion_entry = '  CURATOR-TEST  '
+        self.assertEqual(hall._key(ingestion_entry), hall._key(CHAT))
+        cfg = _cfg()
+        cfg.telegram_bot_token = 'test-token'
+        for index, grouped_id in enumerate([None, -9223372036854775808, 9223372036854775807]):
+            with self.subTest(grouped_id=grouped_id):
+                mid = 200 + index * 2
+                message = IngestionTests.message(self, mid=mid, group=grouped_id)
+                group = [message]
+                if grouped_id is not None:
+                    group.append(IngestionTests.message(self, mid=mid+1, text='', group=grouped_id))
+                client = SimpleNamespace(get_messages=AsyncMock(return_value=group),
+                    download_media=AsyncMock(return_value=jpeg(['green', 'yellow', 'purple'][index])))
+                api = SimpleNamespace(get_me=AsyncMock(return_value={'username': 'testbot'}),
+                    send_message=AsyncMock())
+                self.assertTrue(await curator_ingest.capture_live(client, -100123, ingestion_entry,
+                    message, cfg, api=api))
+                token = api.send_message.call_args.kwargs['reply_markup']['inline_keyboard'][0][0]['url'].split('?start=')[1]
+                self.assertLessEqual(len(token), 64)
+                call = await self.open_receipt(api, cfg, token)
+                self.assertIn('reply_markup', call.kwargs, call.args)
+                url = call.kwargs['reply_markup']['inline_keyboard'][0][0]['web_app']['url']
+                self.assertEqual(url, 'https://example.com/hall#/curator/'+token)
+                work_id = str(grouped_id or mid)
+                path = '/hall/api/curator/queue'
+                for user, state in [(16, 'ready'), (100, 'self')]:
+                    if user == 100:
+                        call = await self.open_receipt(api, cfg, token, user=user)
+                        self.assertEqual(call.kwargs['reply_markup']['inline_keyboard'][0][0]['web_app']['url'], url)
+                    response = await self.client.get(path+'?target='+url.split('#/curator/')[1],
+                        headers={'X-Telegram-Init-Data': _init_data(user)})
+                    data = await response.json()
+                    self.assertEqual((response.status, data['work']['id'], data['target_state']),
+                                     (200, work_id, state))
+                    self.assertEqual(len(data['work']['photos']), len(group))
+                    self.assertEqual(response.headers['Cache-Control'], 'no-store')
+                    self.assertIn('Server-Timing', response.headers)
+                response = await self.client.post(path, json={'init_data': _init_data(100),
+                    'work_id': work_id, 'level': 8})
+                self.assertEqual(response.status, 403)
+                response = await self.client.post(path, json={'init_data': _init_data(16),
+                    'work_id': work_id, 'level': 8})
+                self.assertEqual((await response.json())['work']['id'], '100')
+
+    async def test_legacy_receipt_start_and_rejected_tokens(self):
+        from tests.test_hall_command import _cfg
+        # Literal old producer algorithm, independent of the current work_token.
+        entry = CHAT.upper()
+        legacy = 'cw_' + hashlib.sha256(entry.encode()).hexdigest()[:16] + '_101'
+        api = SimpleNamespace(send_message=AsyncMock())
+        cfg = _cfg()
+        call = await self.open_receipt(api, cfg, legacy, entry=entry)
+        url = call.kwargs['reply_markup']['inline_keyboard'][0][0]['web_app']['url']
+        self.assertEqual(url, 'https://example.com/hall#/curator/'+curator.work_token(CHAT, '101'))
+        request = await self.telegram_launch_request(url, 16)
+        response = await self.client.get(request['url'], headers=request['headers'])
+        self.assertEqual((await response.json())['work']['id'], '101')
+        missing = curator.work_token(CHAT, '999')
+        call = await self.open_receipt(api, cfg, missing)
+        url = call.kwargs['reply_markup']['inline_keyboard'][0][0]['web_app']['url']
+        response = await self.client.get('/hall/api/curator/queue?target='+url.split('#/curator/')[1],
+            headers={'X-Telegram-Init-Data': _init_data(16)})
+        self.assertEqual(await response.json(), {'pending': 0, 'work': None, 'target_state': 'unavailable'})
+        for token, error in [(legacy+'_broken', 'Ссылка на работу недействительна.'),
+                             (legacy+'=broken', 'Ссылка на работу недействительна.'),
+                             (curator.work_token('other-chat', '101'), 'Эта работа недоступна в этом чате.')]:
+            call = await self.open_receipt(api, cfg, token)
+            self.assertEqual(call.args[1], error)
+            self.assertNotIn('reply_markup', call.kwargs)
+            # A forged direct Mini App URL must not bypass the same validation.
+            request = await self.telegram_launch_request('https://example.com/hall#/curator/'+token, 16)
+            response = await self.client.get(request['url'], headers=request['headers'])
+            self.assertEqual(response.status, 400)
+            self.assertEqual((await response.json())['error'], error)
+
     async def test_live_receipt_to_specific_work_then_next_from_post(self):
         import bot_listener
         from tests.test_hall_command import _cfg
