@@ -8,6 +8,8 @@ cache/
 history/
 export/
 voting/
+# The Hall of Fame store (hall_of_fame.HALL_DIR under DATA_DIR), also written by test runs.
+hall_of_fame/
 # Who has the bot started (bot_users.py) -- personal data, and written by any test that
 # sends the bot a DM.
 bot_users/
