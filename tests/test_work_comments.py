@@ -266,7 +266,7 @@ class CommentStoreMigrationTests(Store, unittest.TestCase):
         data = work_comments.add(CHAT, PAINTED, {'id': 5, 'first_name': 'V'}, 'Первый', False)
         self.assertEqual(data['count'], 1)
         with curator.database(CHAT) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 2)
+            self.assertGreaterEqual(db.execute('PRAGMA user_version').fetchone()[0], 2)
             self.assertEqual(db.execute('SELECT COUNT(*) FROM works').fetchone()[0], 1)
 
 

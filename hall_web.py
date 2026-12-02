@@ -19,6 +19,7 @@ route is not a way to look up any Telegram user's face.
 """
 
 import asyncio
+import json
 import os
 import re
 import time
@@ -33,6 +34,7 @@ import comments_web
 import stats
 import voting
 import work_comments
+import work_reactions
 
 ROUTE_PREFIX = "/hall"
 # The community's name, in the page title and its header.
@@ -231,10 +233,11 @@ def contest_payload(hall: hall_of_fame.Hall, base: str, contest_id: str, link_ba
 
 
 def _with_comment_counts(entry: str, works: list[dict]) -> list[dict]:
-    """Adds each contest work's comment count (one read of the comment store)."""
-    talk = curator.comment_counts_for(entry, [w["comment_key"] for w in works])
+    """Adds each contest work's comment count and reactions (one read of the store)."""
+    talk, react = curator.social_for(entry, [w["comment_key"] for w in works])
     for work in works:
         work["comments"] = talk.get(work["comment_key"], 0)
+        work["reactions"] = react.get(work["comment_key"], [])
     return works
 
 
@@ -435,7 +438,8 @@ async def handle_page(request: web.Request) -> web.Response:
     bot = request.app[_BOT_KEY]
     bot = bot if re.fullmatch(r'[A-Za-z0-9_]+', bot) else ''
     return web.Response(
-        text=PAGE_HTML.replace("__PREFIX__", request.app[_PREFIX_KEY]).replace("__BRAND__", HALL_BRAND).replace('__BOT__', bot),
+        text=PAGE_HTML.replace("__PREFIX__", request.app[_PREFIX_KEY]).replace("__BRAND__", HALL_BRAND).replace('__BOT__', bot)
+            .replace("__REACTIONS__", json.dumps(work_reactions.REACTIONS, ensure_ascii=False)),
         content_type="text/html",
     )
 
@@ -736,10 +740,17 @@ PAGE_HTML = r"""<!doctype html>
   .lbTop .count { color: var(--muted); font-size: 13px; margin-left: auto; }
   .lbBtn { width: 42px; height: 42px; border-radius: 50%; border: none; background: rgba(255,255,255,.1); font-size: 20px;
            display: inline-flex; align-items: center; justify-content: center; }
-  .lbStrip { flex: 1; min-height: 0; display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
+  /* pan-x: the strip swipes sideways and the page never pinch-zooms -- the viewer's own
+     zoom (see "zoom" in the script) handles pinches, as Android's WebView would not. */
+  .lbStrip { flex: 1; min-height: 0; display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none;
+             touch-action: pan-x; }
+  .lbStrip.zoomed, .lbStrip.pinching { overflow: hidden; touch-action: none; }
   .lbStrip::-webkit-scrollbar { display: none; }
   .lbStrip .ph { flex: none; width: 100%; height: 100%; scroll-snap-align: center; display: flex; align-items: center; justify-content: center; padding: 0 8px; }
-  .lbStrip .ph img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; }
+  .lbStrip .ph img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px;
+                     transform-origin: 0 0; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; }
+  .lbStrip .ph img.zooming { transition: transform .2s ease; }
+  .lbStrip.zoomed .ph img { cursor: grab; }
   .lbNav { position: absolute; top: 50%; transform: translateY(-50%); }
   .lbNav.prev { left: 10px; } .lbNav.next { right: 10px; }
   @media (hover: none) { .lbNav { display: none; } }
@@ -751,6 +762,23 @@ PAGE_HTML = r"""<!doctype html>
   .lbInfo .cap { font-size: 13px; margin-top: 4px; max-height: 3.2em; overflow: auto; }
   .lbInfo .go { flex: none; padding: 8px 12px; border-radius: 10px; background: var(--card-hi); font-size: 13px; font-weight: 700; }
   .lbInfo button.go { border: 0; }
+  .lbInfo { flex-wrap: wrap; }
+
+  /* ------------------------------------------------------------------ reactions */
+  .lbReacts { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; }
+  .react { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 3px 11px; border-radius: 999px;
+           border: 1px solid var(--line); background: var(--card-hi); color: var(--fg); font-size: 14px; font-weight: 700; }
+  .react .e { font-size: 17px; line-height: 1; }
+  .react.mine { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .react.add { color: var(--muted); font-weight: 600; }
+  .react:disabled { opacity: .6; }
+  .lbReacts .error { flex-basis: 100%; margin: 0; font-size: 13px; }
+  .reactGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: 4px; overflow: auto;
+               padding: 4px 12px max(14px, env(safe-area-inset-bottom)); }
+  .reactGrid button { height: 46px; border: 0; border-radius: 12px; background: none; font-size: 27px; line-height: 1; }
+  .reactGrid button:hover, .reactGrid button.mine { background: var(--card-hi); }
+  .reacts { position: absolute; left: 8px; bottom: 8px; padding: 2px 8px; border-radius: 999px; background: rgba(0,0,0,.62);
+            color: #fff; font-size: 12px; font-weight: 700; pointer-events: none; }
 
   /* ------------------------------------------------------------------ comments */
   .lbSheet { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); width: min(100%, 640px);
@@ -869,6 +897,7 @@ PAGE_HTML = r"""<!doctype html>
 const PREFIX = "__PREFIX__";
 const BRAND = "__BRAND__";
 const BOT = "__BOT__";
+const REACTIONS = __REACTIONS__;   // Telegram's set, 🍌 first (work_reactions.REACTIONS)
 const app = document.getElementById("app");
 const responses = new Map();      // url -> parsed JSON: back and forth costs nothing
 const scrolls = new Map();        // route -> scrollY, restored when the route is shown again
@@ -982,9 +1011,9 @@ function section(title, moreHref, moreText, ...body) {
 
 // A private tab opened as a bare website (a plain link, Telegram's in-app browser): there
 // is nobody signed in, so instead of an error, the one tap that opens it in Telegram.
-function telegramOnly() {
+function telegramOnly(what = "Эта вкладка открывается в Telegram.") {
   return h("div", {class: "empty"}, h("div", {class: "e"}, "📲"),
-    h("p", {}, "Эта вкладка открывается в Telegram. Сейчас доска открыта как обычный сайт — Telegram не сообщает ему, кто вы."),
+    h("p", {}, `${what} Сейчас доска открыта как обычный сайт — Telegram не сообщает ему, кто вы.`),
     BOT ? h("a", {class: "confirmRating openInTelegram", href: `https://t.me/${BOT}?start=hall`}, "Открыть в Telegram") : null);
 }
 
@@ -1001,7 +1030,7 @@ function workCard(work, sub, list, index) {
       picture(work.thumb, work.author.name),
       h("span", {class: placeClass}, work.medal ? `${medal(work.medal)} ${work.place}` : `#${work.place}`),
       h("span", {class: "votes"}, votesLabel(work.votes)),
-      talkBadge(list, index)),
+      talkBadge(list, index), reactBadge(work)),
     h("a", {class: "foot", href: `#/artist/${work.author.key}`},
       avatar(work.author, "s"),
       h("div", {class: "txt"}, h("div", {class: "n"}, work.author.name), sub ? h("div", {class: "sub"}, sub) : null)));
@@ -1282,7 +1311,7 @@ function ratingLabel(work) {
 
 function paintedCard(work, list, index) {
   return h('article',{class:'card'},
-    h('div',{class:'pic',onclick:()=>openLightbox(list,index)},picture(work.thumb,work.author.name),talkBadge(list,index)),
+    h('div',{class:'pic',onclick:()=>openLightbox(list,index)},picture(work.thumb,work.author.name),talkBadge(list,index),reactBadge(work)),
     work.title ? h('h3',{class:'workTitle'},work.title) : null,
     h('div',{class:'votes'},ratingLabel(work)),
     h('a',{class:'foot',href:`#/artist/${work.author.key}`},avatar(work.author,'s'),
@@ -1559,38 +1588,59 @@ function openContestWinner(contest) { openLightbox([contest.winner], 0); }
 
 function openLightbox(list, index) {
   lbList = list; lbIndex = index;
-  showWork(index);
+  // Shown before the work is drawn: a scroll position set on the hidden strip was ignored,
+  // the browser then restored the previous work's, and a work opened on whichever photo
+  // the last one had been left at -- the middle or the end instead of the first.
   lb.hidden = false;
+  showWork(index);
   document.body.style.overflow = "hidden";
   if (!lbOpen) { lbOpen = true; history.pushState({lightbox: true}, "", location.href); }
   const telegram = tg();
   if (telegram && telegram.BackButton) telegram.BackButton.show();
+  verticalSwipes(false);
+}
+
+// Telegram (7.7+) closes a Mini App on a downward swipe; in the viewer that swipe is the
+// reader moving a zoomed photo, so it is switched off while the viewer is open.
+function verticalSwipes(on) {
+  const telegram = tg();
+  try {
+    if (telegram && telegram.isVersionAtLeast && telegram.isVersionAtLeast("7.7")) {
+      on ? telegram.enableVerticalSwipes() : telegram.disableVerticalSwipes();
+    }
+  } catch (e) { /* an older client: nothing to switch */ }
 }
 
 function closeLightbox(fromHistory) {
   if (!lbOpen) return;
   lbOpen = false;
+  zoomReset(false);
+  strip.scrollLeft = 0;
   lb.hidden = true;
   document.body.style.overflow = "";
   strip.replaceChildren();
   closeComments();
   if (!fromHistory) history.back();
+  verticalSwipes(true);
   const telegram = tg();
   if (telegram && telegram.BackButton && isLanding(routePath())) telegram.BackButton.hide();
 }
 
 function showWork(index) {
   closeComments();
+  zoomReset(false);
   lbIndex = (index + lbList.length) % lbList.length;
   const work = lbList[lbIndex];
   const photos = (work.photos && work.photos.length) ? work.photos : [work.photo || work.thumb].filter(Boolean);
-  strip.replaceChildren(...photos.map((url) => h("div", {class: "ph"}, h("img", {src: url, alt: work.author.name}))));
+  strip.replaceChildren(...photos.map((url) => h("div", {class: "ph"}, h("img", {src: url, alt: work.author.name, draggable: "false"}))));
   strip.scrollLeft = 0;
   document.getElementById("lbCount").textContent =
     (lbList.length > 1 ? `Работа ${lbIndex + 1} из ${lbList.length}` : "") + (photos.length > 1 ? ` · ${photos.length} фото` : "");
   const where = work.curator_work ? ratingLabel(work) : [work.contest_title, work.medal ? `${medal(work.medal)} ${work.place} место` : `${work.place} место`, votesLabel(work.votes)]
     .filter(Boolean).join(" · ");
+  const reacts = work.comment_key ? reactionRow(work) : null;
   document.getElementById("lbInfo").replaceChildren(...[
+    reacts,
     avatar(work.author, "m"),
     h("div", {class: "txt"},
       h("a", {class: "n", href: `#/artist/${work.author.key}`, onclick: (e) => {
@@ -1603,6 +1653,14 @@ function showWork(index) {
       work.text ? h("div", {class: "cap"}, work.text) : null),
     work.comment_key ? h("button", {class: "go talkBtn", type: "button", onclick: () => openComments(work)}, talkLabel(work.comments)) : null,
     work.post_url ? h("a", {class: "go", href: work.post_url, target: "_blank", rel: "noopener"}, "Пост ↗") : null].filter(Boolean));
+  if (reacts && initData() && work.my_reaction === undefined) {
+    // Which one is yours: the counts came with the page, this alone needs the reader.
+    const version = ++reactVersion;
+    apiRequest("/api/reactions?work=" + encodeURIComponent(work.comment_key)).then((data) => {
+      work.reactions = data.reactions; work.my_reaction = data.mine;
+      if (version === reactVersion && reacts.isConnected) drawReactions(reacts, work);
+    }).catch(() => { /* the counts already shown stay */ });
+  }
   const many = lbList.length > 1 || photos.length > 1;
   document.getElementById("lbPrev").hidden = !many;
   document.getElementById("lbNext").hidden = !many;
@@ -1610,6 +1668,7 @@ function showWork(index) {
 
 function step(direction) {
   // Through the photos of this work first, then on to the next work.
+  zoomReset(false);
   const width = strip.clientWidth || 1;
   const page = Math.round(strip.scrollLeft / width);
   const pages = strip.children.length;
@@ -1617,10 +1676,167 @@ function step(direction) {
   else if (lbList.length > 1) showWork(lbIndex + direction);
 }
 
+// ------------------------------------------------------------------- zoom
+// Pinch, double tap and drag on the viewer's photo, done by the page itself: Telegram's
+// Android WebView has page zoom switched off, so a pinch there did nothing. The photo is
+// scaled with a transform from its top-left corner (x, y: its shift, in pixels); while it
+// is zoomed the strip stops scrolling, so one finger moves the photo instead of the work.
+const MAX_ZOOM = 5, TAP_ZOOM = 2.5;
+const zoom = {img: null, base: null, scale: 1, x: 0, y: 0, pinch: null, pan: null, drag: null, tap: null, touch: null};
+
+function currentPhoto() {
+  const cell = strip.children[Math.round(strip.scrollLeft / (strip.clientWidth || 1))];
+  return cell ? cell.querySelector("img") : null;
+}
+
+function zoomApply(animate) {
+  const img = zoom.img;
+  if (!img) return;
+  img.classList.toggle("zooming", !!animate);
+  img.style.transform = zoom.scale > 1 ? `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})` : "";
+  strip.classList.toggle("zoomed", zoom.scale > 1);
+}
+
+function zoomReset(animate) {
+  zoom.scale = 1; zoom.x = 0; zoom.y = 0;
+  zoomApply(animate);
+  zoom.img = null; zoom.base = null; zoom.pinch = null; zoom.pan = null; zoom.drag = null;
+  strip.classList.remove("zoomed", "pinching");
+}
+
+// Which photo, and where it sits unzoomed (layout ignores transforms, so that stays put).
+function zoomOn(img) {
+  if (!img) return false;
+  if (zoom.img !== img) { zoomReset(false); zoom.img = img; }
+  if (zoom.scale === 1) zoom.base = img.getBoundingClientRect();
+  return zoom.base.width > 0;
+}
+
+// No empty margin inside the screen: a photo smaller than the screen is centred, a larger
+// one keeps its edges at or beyond the screen's.
+function clampZoom() {
+  const b = zoom.base, box = strip.getBoundingClientRect();
+  const axis = (shift, start, size, from, to) => size <= to - from ? (from + to - size) / 2 - start
+    : Math.min(from - start, Math.max(to - size - start, shift));
+  zoom.x = axis(zoom.x, b.left, b.width * zoom.scale, box.left, box.right);
+  zoom.y = axis(zoom.y, b.top, b.height * zoom.scale, box.top, box.bottom);
+}
+
+// Scale to `scale`, keeping the point of the photo that was under (fromX, fromY) at
+// scale `from` and shift (x0, y0) under (toX, toY).
+function zoomTo(scale, from, x0, y0, fromX, fromY, toX, toY, animate) {
+  const b = zoom.base;
+  const lx = (fromX - b.left - x0) / from, ly = (fromY - b.top - y0) / from;
+  zoom.scale = Math.min(MAX_ZOOM, Math.max(1, scale));
+  zoom.x = toX - b.left - lx * zoom.scale;
+  zoom.y = toY - b.top - ly * zoom.scale;
+  clampZoom();
+  zoomApply(animate);
+}
+
+function toggleZoomAt(x, y) {
+  if (zoom.scale > 1) { zoomReset(true); return; }
+  if (!zoomOn(currentPhoto())) return;
+  zoomTo(TAP_ZOOM, 1, 0, 0, x, y, x, y, true);
+}
+
+const touchDistance = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+strip.addEventListener("touchstart", (e) => {
+  if (e.touches.length === 2) {
+    if (!zoomOn(currentPhoto())) return;
+    const [a, b] = e.touches;
+    strip.classList.add("pinching");
+    zoom.pan = null; zoom.touch = null;
+    zoom.pinch = {d: touchDistance(a, b) || 1, s: zoom.scale, x: zoom.x, y: zoom.y,
+                  cx: (a.clientX + b.clientX) / 2, cy: (a.clientY + b.clientY) / 2};
+    e.preventDefault();
+  } else if (e.touches.length === 1) {
+    const t = e.touches[0];
+    zoom.touch = {x: t.clientX, y: t.clientY, moved: false};
+    if (zoom.scale > 1) zoom.pan = {x: zoom.x - t.clientX, y: zoom.y - t.clientY};
+  }
+}, {passive: false});
+
+strip.addEventListener("touchmove", (e) => {
+  if (zoom.touch && e.touches.length === 1) {
+    const t = e.touches[0];
+    if (Math.hypot(t.clientX - zoom.touch.x, t.clientY - zoom.touch.y) > 10) zoom.touch.moved = true;
+  }
+  if (zoom.pinch && e.touches.length >= 2) {
+    const [a, b] = e.touches, p = zoom.pinch;
+    zoomTo(p.s * touchDistance(a, b) / p.d, p.s, p.x, p.y, p.cx, p.cy,
+           (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2, false);
+    e.preventDefault();
+  } else if (zoom.pan && e.touches.length === 1) {
+    const t = e.touches[0];
+    zoom.x = zoom.pan.x + t.clientX; zoom.y = zoom.pan.y + t.clientY;
+    clampZoom(); zoomApply(false);
+    e.preventDefault();
+  }
+}, {passive: false});
+
+strip.addEventListener("touchend", (e) => {
+  if (zoom.pinch) {
+    if (e.touches.length >= 2) return;
+    zoom.pinch = null;
+    strip.classList.remove("pinching");
+    if (zoom.scale < 1.05) zoomReset(true);
+    else if (e.touches.length === 1) { const t = e.touches[0]; zoom.pan = {x: zoom.x - t.clientX, y: zoom.y - t.clientY}; }
+    zoom.tap = null;
+    return;
+  }
+  if (e.touches.length) return;
+  zoom.pan = null;
+  const touch = zoom.touch;
+  zoom.touch = null;
+  if (!touch || touch.moved || e.changedTouches.length !== 1) { zoom.tap = null; return; }
+  // A double tap zooms in where it lands, or back out.
+  const t = e.changedTouches[0], now = Date.now(), last = zoom.tap;
+  if (last && now - last.t < 320 && Math.hypot(t.clientX - last.x, t.clientY - last.y) < 40) {
+    zoom.tap = null;
+    e.preventDefault();   // no click after it: that would close the viewer
+    toggleZoomAt(t.clientX, t.clientY);
+  } else {
+    zoom.tap = {t: now, x: t.clientX, y: t.clientY};
+  }
+}, {passive: false});
+strip.addEventListener("touchcancel", () => {
+  zoom.pinch = null; zoom.pan = null; zoom.touch = null;
+  strip.classList.remove("pinching");
+  if (zoom.scale < 1.05) zoomReset(false);
+});
+
+// A mouse: double click, ctrl + wheel (a trackpad's pinch), and dragging a zoomed photo.
+strip.addEventListener("dblclick", (e) => {
+  if (e.target.tagName !== "IMG") return;
+  e.preventDefault();
+  toggleZoomAt(e.clientX, e.clientY);
+});
+strip.addEventListener("wheel", (e) => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  if (!zoomOn(currentPhoto())) return;
+  zoomTo(zoom.scale * Math.exp(-e.deltaY * 0.01), zoom.scale, zoom.x, zoom.y, e.clientX, e.clientY, e.clientX, e.clientY, false);
+  if (zoom.scale <= 1) zoomReset(false);
+}, {passive: false});
+strip.addEventListener("mousedown", (e) => {
+  if (zoom.scale > 1 && e.button === 0) { zoom.drag = {x: zoom.x - e.clientX, y: zoom.y - e.clientY}; e.preventDefault(); }
+});
+window.addEventListener("mousemove", (e) => {
+  if (!zoom.drag) return;
+  zoom.x = zoom.drag.x + e.clientX; zoom.y = zoom.drag.y + e.clientY;
+  clampZoom(); zoomApply(false);
+});
+window.addEventListener("mouseup", () => { zoom.drag = null; });
+window.addEventListener("resize", () => { if (zoom.scale > 1) zoomReset(false); });
+
 document.getElementById("lbClose").addEventListener("click", () => closeLightbox(false));
 document.getElementById("lbPrev").addEventListener("click", () => step(-1));
 document.getElementById("lbNext").addEventListener("click", () => step(1));
-strip.addEventListener("click", (e) => { if (e.target === strip || e.target.classList.contains("ph")) closeLightbox(false); });
+strip.addEventListener("click", (e) => {
+  if (zoom.scale > 1) return;   // a tap on a zoomed photo is not "close"
+  if (e.target === strip || e.target.classList.contains("ph")) closeLightbox(false);
+});
 document.addEventListener("keydown", (e) => {
   if (!lbOpen) return;
   // Typing a comment: the arrows move the caret, not to the next work.
@@ -1659,10 +1875,12 @@ function whenLabel(iso) {
   return `${d.getDate()} ${MONTHS_GEN[d.getMonth()]}${d.getFullYear() !== today.getFullYear() ? " " + d.getFullYear() : ""}, ${time}`;
 }
 
-async function commentsRequest(path, body) {
+const commentsRequest = (path, body) => apiRequest("/api/comments" + path, body);
+
+async function apiRequest(path, body) {
   const signed = initData();
   if (body && !signed) throw new Error(NEEDS_TELEGRAM);
-  const response = await fetch(PREFIX + "/api/comments" + path, {
+  const response = await fetch(PREFIX + path, {
     method: body ? "POST" : "GET", headers: {"Content-Type": "application/json", "X-Telegram-Init-Data": signed},
     body: body ? JSON.stringify({...body, init_data: signed}) : undefined, cache: "no-store"}).catch(() => {
       throw new Error("Нет соединения с сервером. Повторите попытку.");
@@ -1755,6 +1973,74 @@ function commentForm(ctx) {
     h("div", {class: "sheetRow"},
       h("label", {class: "anonToggle", title: "Имя и аватар не будут показаны никому"}, anonymous, "Анонимно"), send),
     ctx.error);
+}
+
+// ------------------------------------------------------------------- reactions
+// As in a Telegram chat: chips with counts under the photo, yours highlighted. A tap on
+// yours takes it back, a tap on another gives that one instead (one each, as without
+// Premium); «🙂+» opens the whole set, 🍌 first.
+let reactVersion = 0, reacting = false;
+
+function reactBadge(work) {
+  const given = (work && work.reactions) || [];
+  if (!given.length) return null;
+  const total = given.reduce((sum, r) => sum + r.count, 0);
+  return h("span", {class: "reacts", "aria-label": `Реакций: ${total}`}, `${given.slice(0, 3).map((r) => r.emoji).join("")} ${total}`);
+}
+
+function reactionRow(work) {
+  const row = h("div", {class: "lbReacts"});
+  drawReactions(row, work);
+  return row;
+}
+
+function drawReactions(row, work, error) {
+  const mine = work.my_reaction || null;
+  row.replaceChildren(...[
+    ...(work.reactions || []).map((r) => h("button", {class: "react" + (r.emoji === mine ? " mine" : ""), type: "button",
+      "aria-pressed": String(r.emoji === mine), "aria-label": `${r.emoji} ${r.count}`, onclick: () => giveReaction(work, r.emoji, row)},
+      h("span", {class: "e"}, r.emoji), h("span", {}, String(r.count)))),
+    h("button", {class: "react add", type: "button", "aria-label": "Поставить реакцию", onclick: () => openReactionPicker(work, row)}, "🙂+"),
+    error ? h("p", {class: "error", role: "alert"}, error) : null,
+  ].filter(Boolean));
+}
+
+async function giveReaction(work, emoji, row) {
+  if (!initData()) { openTelegramOnlySheet("Реакции", "Реакции ставят в Telegram."); return; }
+  if (reacting) return;
+  reacting = true;
+  row.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  let error = null;
+  try {
+    const data = await apiRequest("/api/reactions", {work: work.comment_key, emoji});
+    work.reactions = data.reactions; work.my_reaction = data.mine;
+    responses.clear();   // the cards' badges are stale now
+  } catch (e) { error = e.message; }
+  finally {
+    reacting = false;
+    if (row.isConnected) drawReactions(row, work, error);
+  }
+}
+
+function openTelegramOnlySheet(title, what) {
+  closeComments();
+  sheet.replaceChildren(
+    h("div", {class: "sheetHead"}, h("b", {}, title),
+      h("button", {class: "lbBtn", type: "button", "aria-label": "Закрыть", onclick: closeComments}, "✕")),
+    h("div", {class: "sheetList"}, telegramOnly(what)));
+  sheet.hidden = false;
+}
+
+function openReactionPicker(work, row) {
+  if (!initData()) { openTelegramOnlySheet("Реакции", "Реакции ставят в Telegram."); return; }
+  closeComments();
+  sheet.replaceChildren(
+    h("div", {class: "sheetHead"}, h("b", {}, "Реакция"),
+      h("button", {class: "lbBtn", type: "button", "aria-label": "Закрыть", onclick: closeComments}, "✕")),
+    h("div", {class: "reactGrid", role: "group", "aria-label": "Реакции"}, REACTIONS.map((emoji) =>
+      h("button", {type: "button", class: emoji === work.my_reaction ? "mine" : null, "aria-label": emoji,
+        onclick: () => { closeComments(); giveReaction(work, emoji, row); }}, emoji))));
+  sheet.hidden = false;
 }
 
 // «Комментарии»: what other people wrote under the reader's works, newest first. A tap on

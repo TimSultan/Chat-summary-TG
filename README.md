@@ -1534,6 +1534,25 @@ onto them. Anybody reads; writing needs signed Telegram initData, the same rule 
   `c<contest id>:<entry id>`. Every answer carries the work's fresh comments, so the page
   never asks again; all store work runs in a worker thread.
 
+### Reactions and the photo viewer
+
+Every work that takes comments also takes **reactions**, as in a Telegram chat
+(`work_reactions.py`): Telegram's free set with 🍌 first, one per person per work. Chips
+with counts sit above the author line in the photo viewer, yours highlighted; a tap on
+yours takes it back, a tap on another swaps to it, «🙂+» opens the whole set. Cards show
+the top three and the total. Anybody sees the counts; reacting needs signed initData
+(`GET`/`POST /hall/api/reactions`). Stored in `curator.sqlite3` (`reactions`, schema
+version 3); the work payloads carry each work's summary from the same read as its comment
+count. Not on the «Оценить работы» card, like comments.
+
+The **photo viewer** opens every work on its first photo (it is shown before the work is
+drawn: a scroll reset on the hidden strip was ignored and the previous work's photo came
+back). It **zooms by itself** — pinch, double tap, drag; double click, ctrl + wheel and
+drag with a mouse — because Telegram's Android WebView has page zoom switched off. The strip
+is `touch-action: pan-x`, so the page never pinch-zooms instead, and while a photo is zoomed
+the strip stops scrolling, so one finger moves the photo. Telegram's swipe-down-to-close
+(7.7+) is off while the viewer is open.
+
 ### Keeping the history — votes, entrants and photos are never lost
 
 Every contest's record — who voted for what, who took part with which work, how it ended,

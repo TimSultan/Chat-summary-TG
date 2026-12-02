@@ -67,6 +67,15 @@ def database(entry, *, write=False):
             CREATE INDEX IF NOT EXISTS comments_user ON comments(user_id, created_at);
             PRAGMA user_version=2;
             """)
+        if db.execute('PRAGMA user_version').fetchone()[0] < 3:
+            # Reactions under any work (work_reactions.py): one per person per work, as
+            # in a Telegram chat without Premium.
+            db.executescript("""
+            CREATE TABLE IF NOT EXISTS reactions (
+                work TEXT NOT NULL, user_id INTEGER NOT NULL, emoji TEXT NOT NULL,
+                created_at TEXT NOT NULL, PRIMARY KEY (work, user_id));
+            PRAGMA user_version=3;
+            """)
         # Writers acquire SQLite's lock before reading the shared tombstones, so a
         # mutation waiting behind a deletion cannot validate against an old snapshot.
         if write:
@@ -352,9 +361,11 @@ def gallery(entry, base='/hall', link=None, month=None, author=None):
             condition, parameters = 'NOT is_deleted(w.message_id) AND w.month=? AND w.published_at IS NOT NULL', (month,)
         rows = db.execute('SELECT w.* FROM works w WHERE ' + condition + ' ORDER BY julianday(posted_at) DESC,id DESC', parameters).fetchall()
         votes = _votes(db, condition, parameters)
-        talk = comment_counts(db, ['p' + str(r['id']) for r in rows])
+        keys = ['p' + str(r['id']) for r in rows]
+        talk, react = comment_counts(db, keys), reaction_summary(db, keys)
         works = [dict(_payload(r, votes.get(r['id'], []), base, link, full=True, titles=titles),
-                      comments=talk.get('p' + str(r['id']), 0)) for r in rows]
+                      comments=talk.get('p' + str(r['id']), 0), reactions=react.get('p' + str(r['id']), []))
+                 for r in rows]
         return dict(month=month, months=months, works=works, minimum=MIN_VOTES)
 
 
@@ -369,12 +380,25 @@ def comment_counts(db, keys):
     return counts
 
 
-def comment_counts_for(entry, keys):
-    """The same, opening the store once -- and not at all when there is none yet."""
+def reaction_summary(db, keys):
+    """{comment key: [{emoji, count}, ...]} -- the most given first, then the earliest."""
+    keys, summary = sorted(set(keys)), {}
+    for start in range(0, len(keys), 500):
+        chunk = keys[start:start + 500]
+        for row in db.execute(
+                'SELECT work, emoji, COUNT(*) AS n, MIN(created_at) AS first FROM reactions WHERE work IN (%s) '
+                'GROUP BY work, emoji ORDER BY work, n DESC, first' % ','.join('?' * len(chunk)), chunk):
+            summary.setdefault(row['work'], []).append({'emoji': row['emoji'], 'count': row['n']})
+    return summary
+
+
+def social_for(entry, keys):
+    """(comment counts, reaction summaries) for these works, opening the store once -- and
+    not at all when there is none yet."""
     if not keys or not (hall._hall_dir() / hall._key(entry) / 'curator.sqlite3').exists():
-        return {}
+        return {}, {}
     with database(entry) as db:
-        return comment_counts(db, keys)
+        return comment_counts(db, keys), reaction_summary(db, keys)
 
 
 def artist_score(works):
