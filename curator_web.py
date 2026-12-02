@@ -7,6 +7,7 @@ import time
 from aiohttp import web
 
 import curator
+import work_comments
 
 
 def attach(app, entry, prefix, link_base):
@@ -46,7 +47,19 @@ def attach(app, entry, prefix, link_base):
         link = await link_base(request)
         vote = (str(body.get('work_id', '')), body.get('level')) if body is not None else None
         target = request.query.get('target') if body is None else None
-        return await respond(request, lambda: curator.queue(entry, user['id'], prefix, link, vote, target), private=True)
+        note = body.get('comment') if body is not None else None
+
+        def rate():
+            # A comment typed on the rating card goes with the medal, in this one request:
+            # posted first, so a comment refused (too long, too many) records nothing and
+            # the card stays as it was; a repeat after a failed vote is posted only once.
+            if note is not None:
+                if not isinstance(note, dict):
+                    raise ValueError('Некорректный комментарий.')
+                if isinstance(note.get('text'), str) and note['text'].strip():
+                    work_comments.add(entry, 'p' + vote[0], user, note['text'], note.get('anonymous', False), base=prefix)
+            return curator.queue(entry, user['id'], prefix, link, vote, target)
+        return await respond(request, rate, private=True)
 
     async def preferences(request):
         from vote_web import _authenticate

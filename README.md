@@ -1524,7 +1524,11 @@ onto them. Anybody reads; writing needs signed Telegram initData, the same rule 
   `deleted_by`.
 - Up to 1000 characters, whitespace tidied; the same text twice within a minute posts
   once; 30 comments per person per hour.
-- Not shown on the «Оценить работы» card: other people's opinions would anchor the medal.
+- **On the «Оценить работы» card** the work's comments are shown right under its photos (the
+  newest five, «Показать все» for the rest), and the comment field with «Анонимно» sits in
+  the pinned bar beside the medals: rate, write, one «Подтвердить» — the queue POST takes
+  an optional `comment: {text, anonymous}`, posts it first (a refused comment records no
+  medal) and answers with the next work and its comments. Optional: no text, no comment.
 - **Комментарии** (`/hall#/talk`, the second tab) lists what other people wrote under the
   signed-in user's own works — portfolio and contest — newest first (the latest 200), each
   with the work's preview and name; a tap opens the work in the viewer with its comments.
@@ -1543,7 +1547,7 @@ yours takes it back, a tap on another swaps to it, «🙂+» opens the whole set
 the top three and the total. Anybody sees the counts; reacting needs signed initData
 (`GET`/`POST /hall/api/reactions`). Stored in `curator.sqlite3` (`reactions`, schema
 version 3); the work payloads carry each work's summary from the same read as its comment
-count. Not on the «Оценить работы» card, like comments.
+count.
 
 The **photo viewer** opens every work on its first photo (it is shown before the work is
 drawn: a scroll reset on the hidden strip was ignored and the previous work's photo came

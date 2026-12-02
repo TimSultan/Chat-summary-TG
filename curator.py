@@ -296,7 +296,16 @@ def _queue(db, user_id, base, link, titles):
     row = db.execute('SELECT * ' + condition + ' ORDER BY julianday(posted_at) DESC,id DESC LIMIT 1', (user_id, user_id)).fetchone()
     # No other participants' scores are disclosed while deciding: avoid anchoring.
     work = _payload(row, [], base, link, full=True, titles=titles) if row else None
-    return dict(pending=pending, work=work)
+    data = dict(pending=pending, work=work)
+    if work is not None:
+        data['comments'] = _discussion(db, work, user_id, base)
+    return data
+
+
+def _discussion(db, work, user_id, base):
+    """The work's comments, shown on the rating card itself: rate, comment, next."""
+    import work_comments   # here, not at the top: work_comments imports this module
+    return work_comments._listing(db, work['comment_key'], user_id, False, base)
 
 
 def queue(entry, user_id, base='/hall', link=None, vote=None, target=None):
@@ -332,7 +341,8 @@ def queue(entry, user_id, base='/hall', link=None, vote=None, target=None):
             elif db.execute('SELECT 1 FROM votes WHERE work_id=? AND user_id=?', (work_id, user_id)).fetchone():
                 state = 'rated'
             # Select the target directly, never materialize/search the ordinary queue.
-            return dict(pending=None, work=_payload(row, [], base, link, full=True, titles=titles), target_state=state)
+            work = _payload(row, [], base, link, full=True, titles=titles)
+            return dict(pending=None, work=work, target_state=state, comments=_discussion(db, work, user_id, base))
         return _queue(db, user_id, base, link, titles)
 
 

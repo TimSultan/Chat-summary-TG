@@ -255,6 +255,69 @@ class CommentInboxTests(CommentApiTests):
             self.assertEqual(connections.call_count, 2)   # the portfolio, then the comments
 
 
+class RateAndCommentTests(CommentApiTests):
+    """«Оценить работы»: the card shows the work's comments, and a comment typed in its bar
+    goes with the medal -- rate, write, one tap, the next work."""
+
+    async def queue(self, user, body=None, status=200):
+        if body is None:
+            response = await self.client.get('/hall/api/curator/queue', headers={'X-Telegram-Init-Data': _init_data(user)})
+        else:
+            response = await self.client.post('/hall/api/curator/queue', json={'init_data': _init_data(user), **body})
+        data = await response.json()
+        self.assertEqual(response.status, status, data)
+        return data
+
+    def votes(self):
+        with curator.database(CHAT) as db:
+            return db.execute('SELECT COUNT(*) FROM votes').fetchone()[0]
+
+    async def test_the_card_carries_the_works_comments(self):
+        await self.post(6, 'Под этой работой')
+        await self.post(7, 'Тайно', anonymous=True, username='hidden_seven')
+        data = await self.queue(5)
+        self.assertEqual(data['work']['id'], '100')
+        self.assertEqual([c['text'] for c in data['comments']['comments']], ['Под этой работой', 'Тайно'])
+        self.assertNotIn('hidden_seven', json.dumps(data))
+        self.assertNotIn('comments', await self.queue(100))   # nothing left for the author to rate
+
+    async def test_the_medal_and_the_comment_go_together_and_the_next_work_comes_back(self):
+        self.add('101', author=101, color='blue')
+        first = await self.queue(5)
+        other = 'p101' if first['work']['id'] == '100' else 'p100'
+        await self.post(6, 'Под следующей', work=other)
+        data = await self.queue(5, {'work_id': first['work']['id'], 'level': 8,
+                                    'comment': {'text': 'Чисто сделано', 'anonymous': True}})
+        self.assertEqual(self.votes(), 1)
+        posted = (await self.read('p' + first['work']['id'], user=5))['comments']
+        self.assertEqual([(c['text'], c['author']['anonymous'], c['mine']) for c in posted], [('Чисто сделано', True, True)])
+        # The next work arrives with its own comments: no second request.
+        self.assertNotEqual(data['work']['id'], first['work']['id'])
+        self.assertEqual([c['text'] for c in data['comments']['comments']], ['Под следующей'])
+
+    async def test_a_medal_without_a_comment_posts_none(self):
+        await self.queue(5, {'work_id': '100', 'level': 6, 'comment': {'text': '   ', 'anonymous': False}})
+        await self.queue(6, {'work_id': '100', 'level': 6})
+        self.assertEqual(self.votes(), 2)
+        self.assertEqual((await self.read())['count'], 0)
+
+    async def test_a_refused_comment_records_no_medal(self):
+        for comment in [{'text': 'я' * (work_comments.MAX_CHARS + 1)}, {'text': 'ok', 'anonymous': 'yes'}, 'не словарь']:
+            await self.queue(5, {'work_id': '100', 'level': 8, 'comment': comment}, status=400)
+        with patch.object(work_comments, 'HOURLY_LIMIT', 0):
+            await self.queue(5, {'work_id': '100', 'level': 8, 'comment': {'text': 'Много'}}, status=400)
+        self.assertEqual(self.votes(), 0)
+        self.assertEqual((await self.read())['count'], 0)
+
+    async def test_the_card_reads_the_store_a_bounded_number_of_times(self):
+        self.add('101', author=101, color='blue')
+        with patch('curator.database', wraps=curator.database) as connections:
+            await self.queue(5)
+            self.assertEqual(connections.call_count, 1)             # the work and its comments together
+            await self.queue(5, {'work_id': '100', 'level': 8, 'comment': {'text': 'Да'}})
+            self.assertEqual(connections.call_count, 3)             # + the comment, + the vote and the next card
+
+
 class CommentStoreMigrationTests(Store, unittest.TestCase):
     def setUp(self):
         self.setup_store()

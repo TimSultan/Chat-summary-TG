@@ -518,7 +518,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
         script = r'''
 const assert=require('node:assert/strict');
 class Element {
-  constructor(tag,attrs,children) { this.tag=tag; Object.assign(this,attrs); this.children=children.flat(Infinity).filter(x=>x!==null); }
+  constructor(tag,attrs,children) { this.tag=tag; this.style={}; this.value=''; Object.assign(this,attrs); this.children=children.flat(Infinity).filter(x=>x!==null); }
   append(child) { this.children.push(child); }
   replaceChildren(...children) { this.children=children.flat(Infinity); }
   setAttribute(key,value) { this[key]=value; }
@@ -528,7 +528,7 @@ class Element {
   scrollIntoView() {}
 }
 const h=(tag,attrs,...children)=>new Element(tag,attrs,children);
-const avatar=()=>null,dayLabel=()=>'',curatorRules=()=>null,emptyState=text=>h('p',{},text),initData=()=>'signed',telegramOnly=()=>null;
+const avatar=()=>null,dayLabel=()=>'',curatorRules=()=>null,emptyState=text=>h('p',{},text),initData=()=>'signed',telegramOnly=()=>null,drawComments=()=>{},commentForm=()=>null;
 const document={},BRAND='test',responses=new Map(),location={pathname:'/hall',search:''};
 let current='',visited=[],replaced='',calls=[],results=[];
 const history={state:null,replaceState:(s,t,url)=>replaced=url};
@@ -547,8 +547,12 @@ const work=id=>({id,author:{name:'Artist',key:'100'},photos:['photo.jpg'],posted
   bar.querySelectorAll('button').find(x=>x['data-level']===8).onclick();
   assert.equal(confirm.textContent,'Подтвердить: 🥇 Золото');
   assert(!confirm.disabled);
+  // The comment field is in the same bar and goes with the medal, in the one request.
+  const note=bar.querySelectorAll('textarea')[0];
+  note.value='Красиво'; note.oninput();
+  assert.equal(confirm.textContent,'Подтвердить: 🥇 Золото + 💬');
   await confirm.onclick();
-  assert.deepEqual(calls,[['queue?target=cw_token',undefined],['queue',{work_id:'target',level:8}]]);
+  assert.deepEqual(calls,[['queue?target=cw_token',undefined],['queue',{work_id:'target',level:8,comment:{text:'Красиво',anonymous:false}}]]);
   assert.equal(replaced,'/hall#/curator');
   assert.equal(current,'curator');
   for (const state of ['self','rated','unavailable']) {

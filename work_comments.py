@@ -20,7 +20,7 @@ import hall_of_fame as hall
 
 MAX_CHARS = 1000
 SHOWN = 300          # the newest this many are sent; older ones are only counted
-HOURLY_LIMIT = 30    # comments one person may post in an hour, across all works
+HOURLY_LIMIT = 60    # comments one person may post in an hour, across all works (a busy rating session included)
 ANONYMOUS_NAME = "Аноним"
 _KEY = re.compile(r"^(?:p-?\d{1,20}|c[A-Za-z0-9_.-]{1,80}:[A-Za-z0-9_.-]{1,40})$")
 
@@ -54,9 +54,13 @@ def _comment(row, viewer_id, moderator: bool, base: str) -> dict:
 
 
 def _listing(db, key: str, viewer_id, moderator: bool, base: str) -> dict:
-    count = db.execute("SELECT COUNT(*) FROM comments WHERE work=? AND deleted_at IS NULL", (key,)).fetchone()[0]
-    rows = db.execute("""SELECT * FROM (SELECT * FROM comments WHERE work=? AND deleted_at IS NULL
-                         ORDER BY id DESC LIMIT ?) ORDER BY id""", (key, SHOWN)).fetchall()
+    # One query as a rule: the newest SHOWN + 1 say both what to send and, unless there
+    # are more than SHOWN, how many there are.
+    rows = db.execute("SELECT * FROM comments WHERE work=? AND deleted_at IS NULL ORDER BY id DESC LIMIT ?",
+                      (key, SHOWN + 1)).fetchall()
+    count = len(rows) if len(rows) <= SHOWN else db.execute(
+        "SELECT COUNT(*) FROM comments WHERE work=? AND deleted_at IS NULL", (key,)).fetchone()[0]
+    rows = rows[:SHOWN][::-1]
     return {"work": key, "count": count, "max_chars": MAX_CHARS, "moderator": moderator,
             "comments": [_comment(row, viewer_id, moderator, base) for row in rows]}
 

@@ -799,7 +799,8 @@ PAGE_HTML = r"""<!doctype html>
   .sheetForm { border-top: 1px solid var(--line); padding: 10px 12px max(12px, env(safe-area-inset-bottom)); display: grid; gap: 8px; }
   .sheetForm > .muted { margin: 0; font-size: 14px; }
   .sheetForm textarea { width: 100%; min-height: 44px; max-height: 140px; resize: none; padding: 10px 12px; border-radius: 12px;
-                        border: 1px solid var(--line); background: var(--bg); color: var(--fg); font: inherit; }
+                        border: 1px solid var(--line); background: var(--bg); color: var(--fg); font: inherit;
+                        font-size: 16px; /* below 16px an iPhone zooms the page on focus */ }
   .sheetForm textarea:focus { outline: 2px solid var(--accent); outline-offset: 0; }
   .sheetRow { display: flex; align-items: center; gap: 12px; }
   .anonToggle { flex: 1; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; min-height: 40px; }
@@ -858,6 +859,17 @@ PAGE_HTML = r"""<!doctype html>
   .confirmRating {width:100%;min-height:46px;padding:10px;border:0;border-radius:12px;background:var(--accent);font-weight:700}
   .confirmRating:disabled {opacity:.4;cursor:default}
   .reviewRating .error:empty {display:none}
+  .reviewTalk {margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+  .reviewTalk h3 {margin:0 0 2px;font-size:15px}
+  .reviewTalk .sheetForm {padding:10px 0 0;border-top:0}
+  .reviewTalk .error:empty {display:none}
+  .reviewTalkList > .muted {margin:4px 0;font-size:14px}
+  .moreComments {margin:6px 0 2px}
+  .reviewNoteRow {display:flex;align-items:flex-start;gap:8px;margin:0 0 8px}
+  .reviewNote {flex:1;min-width:0;min-height:40px;max-height:110px;resize:none;padding:9px 11px;border-radius:12px;
+               border:1px solid var(--line);background:var(--bg);color:var(--fg);font:inherit;font-size:16px}
+  .reviewNote:focus {outline:2px solid var(--accent);outline-offset:0}
+  .reviewAnon {flex:none;min-height:40px;font-size:13px}
   @media(max-width:640px) {.reviewPhotos img {max-height:46vh}}
 </style>
 </head>
@@ -1438,15 +1450,27 @@ async function screenCurator(target) {
     // photos scroll under them: with a long queue nobody should scroll to vote.
     const choices=h('div',{class:'ratingChoices',role:'group','aria-label':'Выберите медаль'});
     const error=h('p',{class:'error',role:'alert'});
+    // Rate, write, one tap, the next work: the comment field sits in the pinned bar with
+    // the medals and goes with them in the one request (curator_web's queue POST).
+    const note=h('textarea',{class:'reviewNote',rows:'1',maxlength:'1000',placeholder:'Комментарий (необязательно)',
+      'aria-label':'Комментарий к работе',oninput:()=>{
+        note.style.height='auto'; note.style.height=Math.min(note.scrollHeight+2,110)+'px'; relabel();
+      }});
+    const anonymous=h('input',{type:'checkbox'});
+    const relabel=()=>{
+      if (selected!==null) confirm.textContent=`Подтвердить: ${selectedLabel}${note.value.trim() ? ' + 💬' : ''}`;
+    };
     const confirm=h('button',{class:'confirmRating',disabled:true,onclick:async()=>{
       if (confirming || selected===null) return;
       confirming=true; confirm.disabled=true; error.textContent=''; confirm.textContent='Сохранение…';
       choices.querySelectorAll('button').forEach(b=>b.disabled=true);
+      const body={work_id:work.id,level:selected};
+      if (note.value.trim()) body.comment={text:note.value,anonymous:anonymous.checked===true};
       try {
-        const next=await curatorRequest('queue',{work_id:work.id,level:selected});
+        const next=await curatorRequest('queue',body);
         clearTarget(); responses.clear(); draw(next); holder.scrollIntoView({block:'start'});
       } catch(e) {
-        error.textContent=e.message; confirm.disabled=false; confirm.textContent=`Подтвердить: ${selectedLabel}`;
+        error.textContent=e.message; confirm.disabled=false; relabel();
         choices.querySelectorAll('button').forEach(b=>b.disabled=false);
       }
       finally { confirming=false; }
@@ -1456,12 +1480,17 @@ async function screenCurator(target) {
       const button=h('button',{type:'button','aria-pressed':'false','data-level':level,onclick:()=>{
         selected=level; selectedLabel=`${emoji} ${name}`;
         choices.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
-        confirm.textContent=`Подтвердить: ${selectedLabel}`; confirm.disabled=false;
+        relabel(); confirm.disabled=false;
       }},h('span',{class:'e','aria-hidden':'true'},emoji),h('span',{},name));
       choices.append(button);
     }
+    // The work's comments, right on the card -- no button to open them.
+    const decided=data.target_state==='self' || data.target_state==='rated';
+    const talk={work,inline:true,limit:5,list:h('div',{class:'reviewTalkList'}),title:h('h3',{},'Комментарии'),
+      error:h('p',{class:'error',role:'alert'})};
+    drawComments(talk,data.comments || {count:0,comments:[]});
     const count=h('span',{class:'photoCount'},work.photos.length>1 ? `1 / ${work.photos.length}` : '');
-    const photos=h('div',{class:'reviewPhotos'},work.photos.map(url=>h('img',{src:url,alt:work.author.name,onclick:()=>openLightbox([{...work,comment_key:null}],0)})));
+    const photos=h('div',{class:'reviewPhotos'},work.photos.map(url=>h('img',{src:url,alt:work.author.name,onclick:()=>openLightbox([work],0)})));
     photos.addEventListener('scroll',()=>{
       const page=Math.round(photos.scrollLeft/(photos.clientWidth || 1))+1;
       count.textContent=`${Math.min(page,work.photos.length)} / ${work.photos.length}`;
@@ -1480,10 +1509,13 @@ async function screenCurator(target) {
         work.title ? h('h3',{class:'workTitle'},work.title) : null,
         h('div',{class:'reviewPhotoBox'},photos,work.photos.length>1 ? count : null),
         caption,
-        data.target_state==='self' || data.target_state==='rated'
+        h('section',{class:'reviewTalk'},talk.title,talk.list,decided ? commentForm(talk) : talk.error),
+        decided
           ? h('section',{class:'reviewRating'},h('p',{},data.target_state==='self' ? 'Это ваша работа. Свою работу оценивать нельзя.' : 'Вы уже оценили эту работу. Оценка сохранена.'),others())
           : h('section',{class:'reviewRating'},
-              choices,confirm,error)));
+              choices,
+              h('div',{class:'reviewNoteRow'},note,h('label',{class:'anonToggle reviewAnon',title:'Имя и аватар не будут показаны никому'},anonymous,'Анонимно')),
+              confirm,error)));
   }
   if (!initData()) holder.replaceChildren(telegramOnly());
   else {
@@ -1912,7 +1944,7 @@ function openComments(work) {
     ctx.list, commentForm(ctx));
   sheet.hidden = false;
   commentsRequest("?work=" + encodeURIComponent(work.comment_key))
-    .then((data) => { if (ctx.version === sheetVersion) drawComments(ctx, data); })
+    .then((data) => { if (liveComments(ctx)) drawComments(ctx, data); })
     .catch((e) => {
       if (ctx.version !== sheetVersion) return;
       ctx.list.replaceChildren(h("p", {class: "error"}, e.message),
@@ -1920,15 +1952,22 @@ function openComments(work) {
     });
 }
 
+// A comment list is either the viewer's sheet or drawn inline (the rating card), which
+// outlives the sheet's version and shows only the newest few until asked for all.
+const liveComments = (ctx) => ctx.inline || ctx.version === sheetVersion;
+
 function drawComments(ctx, data) {
   ctx.work.comments = data.count;
   const button = document.querySelector("#lbInfo .talkBtn");
   if (button && lbList[lbIndex] === ctx.work) button.textContent = talkLabel(data.count);
-  responses.clear();   // the cards' counts are stale now
   ctx.title.textContent = data.count ? `Комментарии · ${data.count}` : "Комментарии";
-  ctx.list.replaceChildren(...(data.comments.length ? data.comments.map((c) => commentItem(ctx, c))
-    : [h("p", {class: "muted"}, "Комментариев пока нет — напишите первый.")]));
-  ctx.list.scrollTop = ctx.list.scrollHeight;
+  const shown = ctx.limit && data.comments.length > ctx.limit ? data.comments.slice(-ctx.limit) : data.comments;
+  ctx.list.replaceChildren(...(shown.length ? [
+      shown.length < data.comments.length ? h("button", {class: "linkBtn moreComments", type: "button",
+        onclick: () => { ctx.limit = 0; drawComments(ctx, data); }}, `Показать все (${data.comments.length})`) : null,
+      ...shown.map((c) => commentItem(ctx, c))].filter(Boolean)
+    : [h("p", {class: "muted"}, ctx.inline ? "Комментариев пока нет." : "Комментариев пока нет — напишите первый.")]));
+  if (!ctx.inline) ctx.list.scrollTop = ctx.list.scrollHeight;
 }
 
 function commentItem(ctx, c) {
@@ -1940,7 +1979,8 @@ function commentItem(ctx, c) {
     remove.disabled = true; ctx.error.textContent = "";
     try {
       const data = await commentsRequest("/delete", {work: ctx.work.comment_key, id: c.id});
-      if (ctx.version === sheetVersion) drawComments(ctx, data);
+      responses.clear();   // the cards' counts are stale now
+      if (liveComments(ctx)) drawComments(ctx, data);
     } catch (e) { ctx.error.textContent = e.message; remove.disabled = false; }
   }}, "Удалить") : null;
   return h("div", {class: "comment"},
@@ -1964,7 +2004,8 @@ function commentForm(ctx) {
     sending = true; send.disabled = true; ctx.error.textContent = "";
     try {
       const data = await commentsRequest("", {work: ctx.work.comment_key, text: text.value, anonymous: anonymous.checked === true});
-      if (ctx.version !== sheetVersion) return;
+      responses.clear();   // the cards' counts are stale now
+      if (!liveComments(ctx)) return;
       text.value = ""; text.style.height = "";
       drawComments(ctx, data);
     } catch (err) { ctx.error.textContent = err.message; }
