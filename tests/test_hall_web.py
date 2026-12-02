@@ -528,7 +528,7 @@ class Element {
   scrollIntoView() {}
 }
 const h=(tag,attrs,...children)=>new Element(tag,attrs,children);
-const avatar=()=>null,dayLabel=()=>'',curatorRules=()=>null,emptyState=text=>h('p',{},text),initData=()=>'signed',telegramOnly=()=>null,drawComments=()=>{},commentForm=()=>null;
+const avatar=()=>null,dayLabel=()=>'',curatorRules=()=>null,emptyState=text=>h('p',{},text),initData=()=>'signed',telegramOnly=()=>null,drawComments=()=>{},commentForm=()=>h('form',{}),reactionRow=()=>h('div',{class:'lbReacts'});
 const document={},BRAND='test',responses=new Map(),location={pathname:'/hall',search:''};
 let current='',visited=[],replaced='',calls=[],results=[];
 const history={state:null,replaceState:(s,t,url)=>replaced=url};
@@ -539,27 +539,44 @@ const work=id=>({id,author:{name:'Artist',key:'100'},photos:['photo.jpg'],posted
   results=[{pending:null,work:work('target'),target_state:'ready'},{pending:1,work:work('next')}];
   let nodes=await screenCurator('cw_token');
   let root=h('main',{},nodes);
-  // The medals and the confirm button share the one bar pinned to the screen's bottom.
-  const bar=root.querySelectorAll('section').find(x=>x.class==='reviewRating');
+  // The medals, the comment field and both buttons share the one bar pinned to the bottom.
+  let bar=root.querySelectorAll('section').find(x=>x.class==='reviewRating');
   assert.equal(bar.querySelectorAll('button').filter(x=>x['data-level']!==undefined).length,4);
-  const confirm=bar.querySelectorAll('button').find(x=>x.class==='confirmRating');
-  assert(confirm.disabled);
+  const byClass=(el,name)=>el.querySelectorAll('button').find(x=>(x.class||'').split(' ').includes(name));
+  const stay=byClass(bar,'confirmStay'), next=byClass(bar,'confirmNext');
+  assert.equal(stay.children.join(''),'Подтвердить');
+  assert.equal(next.children.join(''),'Подтвердить и дальше');
+  assert(stay.disabled && next.disabled);
   bar.querySelectorAll('button').find(x=>x['data-level']===8).onclick();
-  assert.equal(confirm.textContent,'Подтвердить: 🥇 Золото');
-  assert(!confirm.disabled);
-  // The comment field is in the same bar and goes with the medal, in the one request.
+  assert(!stay.disabled && !next.disabled);
+  // The comment field goes with the medal, in the one request; «…и дальше» opens the next.
   const note=bar.querySelectorAll('textarea')[0];
   note.value='Красиво'; note.oninput();
-  assert.equal(confirm.textContent,'Подтвердить: 🥇 Золото + 💬');
-  await confirm.onclick();
+  await next.onclick();
   assert.deepEqual(calls,[['queue?target=cw_token',undefined],['queue',{work_id:'target',level:8,comment:{text:'Красиво',anonymous:false}}]]);
   assert.equal(replaced,'/hall#/curator');
   assert.equal(current,'curator');
+  // «Подтвердить» keeps the work: its reactions and a comment form, then «Следующая работа».
+  calls=[];
+  results=[{pending:3,work:work('next'),target_state:'rated',level:6,comments:{count:0,comments:[]},reactions:{reactions:[],mine:null}},
+           {pending:3,work:work('third')}];
+  root=h('main',{},nodes);
+  bar=root.querySelectorAll('section').find(x=>x.class==='reviewRating');
+  bar.querySelectorAll('button').find(x=>x['data-level']===6).onclick();
+  await byClass(bar,'confirmStay').onclick();
+  assert.deepEqual(calls,[['queue',{work_id:'next',level:6,stay:true}]]);
+  bar=root.querySelectorAll('section').find(x=>x.class==='reviewRating');
+  assert(JSON.stringify(bar.children).includes('Оценка сохранена: 🥈 Серебро'));
+  assert.equal(bar.querySelectorAll('form').length,1);
+  assert(root.querySelectorAll('div').some(x=>x.class==='lbReacts'));
+  const onward=bar.querySelectorAll('button').find(x=>x.children.includes('Следующая работа →'));
+  await onward.onclick();
+  assert.deepEqual(calls[1],['queue',undefined]);
   for (const state of ['self','rated','unavailable']) {
     calls=[];replaced='';
     results=[{pending:null,work:state==='unavailable'?null:work('target'),target_state:state}, {pending:0,work:null}];
     root=h('main',{},await screenCurator('cw_token'));
-    assert(!root.querySelectorAll('button').some(x=>x.class==='confirmRating'));
+    assert(!root.querySelectorAll('button').some(x=>(x.class||'').includes('confirmStay')));
     await root.querySelectorAll('button').find(x=>x.children.includes('К остальным работам')).onclick();
     assert.deepEqual(calls,[['queue?target=cw_token',undefined],['queue',undefined]]);
     assert.equal(replaced,'/hall#/curator');

@@ -1524,11 +1524,14 @@ onto them. Anybody reads; writing needs signed Telegram initData, the same rule 
   `deleted_by`.
 - Up to 1000 characters, whitespace tidied; the same text twice within a minute posts
   once; 30 comments per person per hour.
-- **On the «Оценить работы» card** the work's comments are shown right under its photos (the
-  newest five, «Показать все» for the rest), and the comment field with «Анонимно» sits in
-  the pinned bar beside the medals: rate, write, one «Подтвердить» — the queue POST takes
-  an optional `comment: {text, anonymous}`, posts it first (a refused comment records no
-  medal) and answers with the next work and its comments. Optional: no text, no comment.
+- **On the «Оценить работы» card** the work's reactions and comments are shown right under its
+  photos (the newest five comments, «Показать все» for the rest), and the comment field with
+  «Анонимно» sits in the pinned bar beside the medals, above two buttons in one row:
+  «Подтвердить» saves and keeps the work on screen (`stay: true`: the answer is the same work,
+  `target_state: rated`, its level, comments, reactions and the reader's own) for a reaction
+  or another comment, then «Следующая работа →»; «Подтвердить и дальше» saves and answers with
+  the next work. The queue POST takes an optional `comment: {text, anonymous}`, posted first
+  (a refused comment records no medal). The page never scrolls by itself.
 - **Комментарии** (`/hall#/talk`, the second tab) lists what other people wrote under the
   signed-in user's own works — portfolio and contest — newest first (the latest 200), each
   with the work's preview and name; a tap opens the work in the viewer with its comments.

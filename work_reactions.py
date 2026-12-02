@@ -24,11 +24,12 @@ _ALLOWED = frozenset(REACTIONS)
 
 
 def _state(db, key: str, viewer_id) -> dict:
-    mine = None
-    if viewer_id is not None:
-        row = db.execute("SELECT emoji FROM reactions WHERE work=? AND user_id=?", (key, int(viewer_id))).fetchone()
-        mine = row["emoji"] if row else None
-    return {"work": key, "reactions": curator.reaction_summary(db, [key]).get(key, []), "mine": mine}
+    """The work's reactions, the most given first, and the reader's own -- in one query."""
+    rows = db.execute("""SELECT emoji, COUNT(*) AS n, MIN(created_at) AS first, MAX(user_id=?) AS mine
+                         FROM reactions WHERE work=? GROUP BY emoji ORDER BY n DESC, first""",
+                      (int(viewer_id) if viewer_id is not None else 0, key)).fetchall()
+    return {"work": key, "reactions": [{"emoji": r["emoji"], "count": r["n"]} for r in rows],
+            "mine": next((r["emoji"] for r in rows if r["mine"]), None)}
 
 
 def state(entry: str, key, viewer_id=None) -> dict:

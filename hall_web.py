@@ -781,8 +781,8 @@ PAGE_HTML = r"""<!doctype html>
             color: #fff; font-size: 12px; font-weight: 700; pointer-events: none; }
 
   /* ------------------------------------------------------------------ comments */
-  .lbSheet { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); width: min(100%, 640px);
-             max-height: min(64%, 640px); z-index: 3; display: flex; flex-direction: column; background: var(--surface);
+  .lbSheet { position: fixed; left: 50%; bottom: 0; transform: translateX(-50%); width: min(100%, 640px);
+             max-height: min(64%, 640px); z-index: 60; display: flex; flex-direction: column; background: var(--surface);
              border: 1px solid var(--line); border-bottom: 0; border-radius: 18px 18px 0 0; box-shadow: 0 -10px 30px rgba(0,0,0,.45); }
   .sheetHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px 6px 16px; }
   .sheetHead .lbBtn { width: 36px; height: 36px; font-size: 16px; }
@@ -870,6 +870,15 @@ PAGE_HTML = r"""<!doctype html>
                border:1px solid var(--line);background:var(--bg);color:var(--fg);font:inherit;font-size:16px}
   .reviewNote:focus {outline:2px solid var(--accent);outline-offset:0}
   .reviewAnon {flex:none;min-height:40px;font-size:13px}
+  .confirmRow {display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px}
+  .confirmRow .confirmRating {padding:10px;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  /* A 320px screen cannot hold both labels side by side: one above the other there. */
+  @media(max-width:359px) {.confirmRow {grid-template-columns:minmax(0,1fr)}}
+  .confirmStay {background:var(--card-hi);border:1px solid rgba(255,255,255,.12)}
+  .reviewReacts {margin-top:10px}
+  .reviewReacts .lbReacts {gap:6px}
+  .reviewVerdict {font-weight:700;margin:0 0 8px}
+  .reviewRating .sheetForm {padding:0 0 8px;border-top:0}
   @media(max-width:640px) {.reviewPhotos img {max-height:46vh}}
 </style>
 </head>
@@ -901,8 +910,8 @@ PAGE_HTML = r"""<!doctype html>
   <button class="lbBtn lbNav prev" id="lbPrev" aria-label="Предыдущее фото">‹</button>
   <button class="lbBtn lbNav next" id="lbNext" aria-label="Следующее фото">›</button>
   <div class="lbInfo" id="lbInfo"></div>
-  <div class="lbSheet" id="lbSheet" hidden></div>
 </div>
+<div class="lbSheet" id="lbSheet" hidden></div>
 
 <script>
 "use strict";
@@ -1423,6 +1432,7 @@ async function screenProfile() {
 
 async function screenCurator(target) {
   document.title = `Оценить работы · ${BRAND}`;
+  const MEDALS = [[0,'🎨','Без медали'],[4,'🥉','Бронза'],[6,'🥈','Серебро'],[8,'🥇','Золото']];
   const holder = h('div',{class:'reviewHolder','aria-live':'polite'});
   const pending = h('span',{class:'chip reviewPending',hidden:true});
   function clearTarget() {
@@ -1431,12 +1441,14 @@ async function screenCurator(target) {
     current='curator';
     if (visited.length) visited[visited.length-1]='curator';
   }
-  const others=()=>h('button',{class:'chip',onclick:async()=>{
-    const button=holder.querySelector('button');
-    if (button) button.disabled=true;
-    try { const next=await curatorRequest('queue'); clearTarget(); draw(next); }
-    catch(e) { holder.replaceChildren(emptyState(e.message),others()); }
-  }},'К остальным работам');
+  const others=(label='К остальным работам',cls='chip')=>{
+    const button=h('button',{class:cls,type:'button',onclick:async()=>{
+      button.disabled=true;
+      try { const next=await curatorRequest('queue'); clearTarget(); draw(next); }
+      catch(e) { holder.replaceChildren(emptyState(e.message),others()); }
+    }},label);
+    return button;
+  };
   function draw(data) {
     pending.hidden = !data.work;
     pending.textContent = data.pending===null ? 'Работа по ссылке' : `Ожидают оценки: ${data.pending}`;
@@ -1445,42 +1457,47 @@ async function screenCurator(target) {
       return;
     }
     const work=data.work;
+    // The card arrives with its reactions and comments (and the reader's own reaction):
+    // nothing more to ask before showing them.
+    if (data.reactions) { work.reactions=data.reactions.reactions; work.my_reaction=data.reactions.mine; }
     let selected=null, confirming=false;
-    // The medals and the confirm button stay pinned to the bottom of the screen while the
-    // photos scroll under them: with a long queue nobody should scroll to vote.
+    // The medals, the comment field and the two buttons stay pinned to the bottom of the
+    // screen while the photos scroll under them: nobody should scroll to vote.
     const choices=h('div',{class:'ratingChoices',role:'group','aria-label':'Выберите медаль'});
     const error=h('p',{class:'error',role:'alert'});
-    // Rate, write, one tap, the next work: the comment field sits in the pinned bar with
-    // the medals and goes with them in the one request (curator_web's queue POST).
-    const note=h('textarea',{class:'reviewNote',rows:'1',maxlength:'1000',placeholder:'Комментарий (необязательно)',
+    const note=h('textarea',{class:'reviewNote',rows:'1',maxlength:'1000',placeholder:'Комментарий…',
       'aria-label':'Комментарий к работе',oninput:()=>{
-        note.style.height='auto'; note.style.height=Math.min(note.scrollHeight+2,110)+'px'; relabel();
+        note.style.height='auto'; note.style.height=Math.min(note.scrollHeight+2,110)+'px';
       }});
     const anonymous=h('input',{type:'checkbox'});
-    const relabel=()=>{
-      if (selected!==null) confirm.textContent=`Подтвердить: ${selectedLabel}${note.value.trim() ? ' + 💬' : ''}`;
-    };
-    const confirm=h('button',{class:'confirmRating',disabled:true,onclick:async()=>{
+    // «Подтвердить» keeps this work on screen for a comment or a reaction afterwards;
+    // «Подтвердить и дальше» opens the next one. Neither scrolls the page.
+    async function confirm(stay) {
       if (confirming || selected===null) return;
-      confirming=true; confirm.disabled=true; error.textContent=''; confirm.textContent='Сохранение…';
-      choices.querySelectorAll('button').forEach(b=>b.disabled=true);
+      confirming=true; error.textContent='';
+      const buttons=[...choices.querySelectorAll('button'),stayButton,nextButton];
+      buttons.forEach(b=>b.disabled=true);
+      (stay ? stayButton : nextButton).textContent='Сохранение…';
       const body={work_id:work.id,level:selected};
       if (note.value.trim()) body.comment={text:note.value,anonymous:anonymous.checked===true};
+      if (stay) body.stay=true;
       try {
         const next=await curatorRequest('queue',body);
-        clearTarget(); responses.clear(); draw(next); holder.scrollIntoView({block:'start'});
+        clearTarget(); responses.clear(); draw(next);
       } catch(e) {
-        error.textContent=e.message; confirm.disabled=false; relabel();
-        choices.querySelectorAll('button').forEach(b=>b.disabled=false);
+        error.textContent=e.message;
+        buttons.forEach(b=>b.disabled=false);
+        stayButton.textContent='Подтвердить'; nextButton.textContent='Подтвердить и дальше';
       }
       finally { confirming=false; }
-    }},'Выберите медаль');
-    let selectedLabel='';
-    for (const [level,emoji,name] of [[0,'🎨','Без медали'],[4,'🥉','Бронза'],[6,'🥈','Серебро'],[8,'🥇','Золото']]) {
+    }
+    const stayButton=h('button',{class:'confirmRating confirmStay',type:'button',disabled:true,onclick:()=>confirm(true)},'Подтвердить');
+    const nextButton=h('button',{class:'confirmRating confirmNext',type:'button',disabled:true,onclick:()=>confirm(false)},'Подтвердить и дальше');
+    for (const [level,emoji,name] of MEDALS) {
       const button=h('button',{type:'button','aria-pressed':'false','data-level':level,onclick:()=>{
-        selected=level; selectedLabel=`${emoji} ${name}`;
+        selected=level;
         choices.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
-        relabel(); confirm.disabled=false;
+        stayButton.disabled=false; nextButton.disabled=false;
       }},h('span',{class:'e','aria-hidden':'true'},emoji),h('span',{},name));
       choices.append(button);
     }
@@ -1497,6 +1514,9 @@ async function screenCurator(target) {
     },{passive:true});
     const caption=work.text ? h('p',{class:'ratingCaption clamp',title:'Показать текст целиком',onclick:()=>caption.classList.toggle('clamp')},work.text) : null;
     const handle=work.author.username ? '@'+work.author.username : '';
+    const medal=MEDALS.find(([level])=>level===data.level);
+    const verdict=data.target_state==='self' ? 'Это ваша работа — её оценивать нельзя.'
+      : medal ? `✅ Оценка сохранена: ${medal[1]} ${medal[2]}` : '✅ Вы уже оценили эту работу.';
     holder.replaceChildren(
       h('article',{class:'ratingPanel reviewWork'},
         h('header',{class:'reviewIdentity'},
@@ -1509,13 +1529,16 @@ async function screenCurator(target) {
         work.title ? h('h3',{class:'workTitle'},work.title) : null,
         h('div',{class:'reviewPhotoBox'},photos,work.photos.length>1 ? count : null),
         caption,
-        h('section',{class:'reviewTalk'},talk.title,talk.list,decided ? commentForm(talk) : talk.error),
+        h('div',{class:'reviewReacts'},reactionRow(work)),
+        h('section',{class:'reviewTalk'},talk.title,talk.list,decided ? null : talk.error),
         decided
-          ? h('section',{class:'reviewRating'},h('p',{},data.target_state==='self' ? 'Это ваша работа. Свою работу оценивать нельзя.' : 'Вы уже оценили эту работу. Оценка сохранена.'),others())
+          // Rated (just now, or before): the bar is for a comment and the way on.
+          ? h('section',{class:'reviewRating'},h('p',{class:'reviewVerdict'},verdict),commentForm(talk),
+              others(data.target_state==='rated' && data.pending!==null ? 'Следующая работа →' : 'К остальным работам','confirmRating confirmNext'))
           : h('section',{class:'reviewRating'},
               choices,
               h('div',{class:'reviewNoteRow'},note,h('label',{class:'anonToggle reviewAnon',title:'Имя и аватар не будут показаны никому'},anonymous,'Анонимно')),
-              confirm,error)));
+              h('div',{class:'confirmRow'},stayButton,nextButton),error)));
   }
   if (!initData()) holder.replaceChildren(telegramOnly());
   else {
@@ -1870,7 +1893,7 @@ strip.addEventListener("click", (e) => {
   if (e.target === strip || e.target.classList.contains("ph")) closeLightbox(false);
 });
 document.addEventListener("keydown", (e) => {
-  if (!lbOpen) return;
+  if (!lbOpen) { if (e.key === "Escape" && !sheet.hidden) closeComments(); return; }
   // Typing a comment: the arrows move the caret, not to the next work.
   if (e.target && /^(TEXTAREA|INPUT)$/.test(e.target.tagName)) { if (e.key === "Escape") closeComments(); return; }
   if (e.key === "Escape") sheet.hidden ? closeLightbox(false) : closeComments();
@@ -1881,7 +1904,7 @@ window.addEventListener("popstate", () => {
   if (lbOpen) closeLightbox(true);
   if (afterClose) { const target = afterClose; afterClose = null; location.hash = target; }
 });
-window.addEventListener("hashchange", () => { if (lbOpen) closeLightbox(true); route(); });
+window.addEventListener("hashchange", () => { if (lbOpen) closeLightbox(true); closeComments(); route(); });
 
 // ------------------------------------------------------------------- comments
 // A sheet over the photo viewer. Anybody reads; a Telegram user writes. «Анонимно» starts

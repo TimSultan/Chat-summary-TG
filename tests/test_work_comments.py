@@ -295,6 +295,27 @@ class RateAndCommentTests(CommentApiTests):
         self.assertNotEqual(data['work']['id'], first['work']['id'])
         self.assertEqual([c['text'] for c in data['comments']['comments']], ['Под следующей'])
 
+    async def test_confirm_and_stay_answers_with_the_same_work_for_a_comment_and_a_reaction(self):
+        self.add('101', author=101, color='blue')
+        first = await self.queue(5)
+        key = 'p' + first['work']['id']
+        await self.client.post('/hall/api/reactions', json={'init_data': _init_data(6), 'work': key, 'emoji': '🔥'})
+        data = await self.queue(5, {'work_id': first['work']['id'], 'level': 6, 'stay': True,
+                                    'comment': {'text': 'Сначала оценка'}})
+        self.assertEqual((data['work']['id'], data['target_state'], data['level']), (first['work']['id'], 'rated', 6))
+        self.assertEqual(data['pending'], first['pending'] - 1)
+        self.assertEqual([c['text'] for c in data['comments']['comments']], ['Сначала оценка'])
+        self.assertEqual(data['reactions'], {'work': key, 'reactions': [{'emoji': '🔥', 'count': 1}], 'mine': None})
+        self.assertEqual(self.votes(), 1)
+        # Then a reaction and the next work, as the card's buttons would.
+        await self.client.post('/hall/api/reactions', json={'init_data': _init_data(5), 'work': key, 'emoji': '🍌'})
+        following = await self.queue(5)
+        self.assertNotEqual(following['work']['id'], first['work']['id'])
+        self.assertEqual(following['reactions']['mine'], None)
+        for stay in ['yes', 1]:          # only a real true keeps the work
+            answer = await self.queue(7, {'work_id': '100', 'level': 4, 'stay': stay})
+            self.assertNotIn('target_state', answer)
+
     async def test_a_medal_without_a_comment_posts_none(self):
         await self.queue(5, {'work_id': '100', 'level': 6, 'comment': {'text': '   ', 'anonymous': False}})
         await self.queue(6, {'work_id': '100', 'level': 6})

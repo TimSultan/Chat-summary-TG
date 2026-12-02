@@ -58,7 +58,8 @@ def attach(app, entry, prefix, link_base):
                     raise ValueError('Некорректный комментарий.')
                 if isinstance(note.get('text'), str) and note['text'].strip():
                     work_comments.add(entry, 'p' + vote[0], user, note['text'], note.get('anonymous', False), base=prefix)
-            return curator.queue(entry, user['id'], prefix, link, vote, target)
+            return curator.queue(entry, user['id'], prefix, link, vote, target,
+                                 stay=body is not None and body.get('stay') is True)
         return await respond(request, rate, private=True)
 
     async def preferences(request):

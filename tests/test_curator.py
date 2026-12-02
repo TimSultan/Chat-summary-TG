@@ -736,8 +736,8 @@ route().then(()=>{
             response = await self.client.get(path+'?target='+token, headers=headers)
             data = await response.json()
             self.assertEqual(opened.call_count, 1)
-        # The work, whether this reader rated it, and its comments (shown on the card).
-        self.assertEqual(len(reads),3)
+        # The work, whether this reader rated it, its comments and its reactions (on the card).
+        self.assertEqual(len(reads),4)
         self.assertEqual(writes,[0])
         self.assertEqual((response.status, data['work']['id'], data['target_state']), (200, '102', 'ready'))
         self.assertEqual(len(data['work']['photos']), 1)

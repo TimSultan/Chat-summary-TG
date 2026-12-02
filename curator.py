@@ -288,27 +288,34 @@ def _votes(db, condition, parameters):
     return votes
 
 
+_PENDING = '''FROM works w WHERE eligible=1 AND NOT is_deleted(message_id) AND author_id!=?
+    AND NOT EXISTS (SELECT 1 FROM votes v WHERE v.work_id=w.id AND v.user_id=?)
+    '''
+
+
 def _queue(db, user_id, base, link, titles):
-    condition = '''FROM works w WHERE eligible=1 AND NOT is_deleted(message_id) AND author_id!=?
-        AND NOT EXISTS (SELECT 1 FROM votes v WHERE v.work_id=w.id AND v.user_id=?)
-        '''
-    pending = db.execute('SELECT COUNT(*) ' + condition, (user_id, user_id)).fetchone()[0]
-    row = db.execute('SELECT * ' + condition + ' ORDER BY julianday(posted_at) DESC,id DESC LIMIT 1', (user_id, user_id)).fetchone()
+    pending = db.execute('SELECT COUNT(*) ' + _PENDING, (user_id, user_id)).fetchone()[0]
+    row = db.execute('SELECT * ' + _PENDING + ' ORDER BY julianday(posted_at) DESC,id DESC LIMIT 1', (user_id, user_id)).fetchone()
     # No other participants' scores are disclosed while deciding: avoid anchoring.
     work = _payload(row, [], base, link, full=True, titles=titles) if row else None
     data = dict(pending=pending, work=work)
     if work is not None:
-        data['comments'] = _discussion(db, work, user_id, base)
+        data.update(_social(db, work, user_id, base))
     return data
 
 
-def _discussion(db, work, user_id, base):
-    """The work's comments, shown on the rating card itself: rate, comment, next."""
-    import work_comments   # here, not at the top: work_comments imports this module
-    return work_comments._listing(db, work['comment_key'], user_id, False, base)
+def _social(db, work, user_id, base):
+    """The work's comments and reactions (with the reader's own), shown on the rating card
+    itself: rate, comment, react, next -- without another request."""
+    import work_comments, work_reactions   # here, not at the top: both import this module
+    return dict(comments=work_comments._listing(db, work['comment_key'], user_id, False, base),
+                reactions=work_reactions._state(db, work['comment_key'], user_id))
 
 
-def queue(entry, user_id, base='/hall', link=None, vote=None, target=None):
+def queue(entry, user_id, base='/hall', link=None, vote=None, target=None, stay=False):
+    """The reader's next work to rate; with `vote`, records it first. `stay` (the card's
+    «Подтвердить», not «…и дальше») answers with the work just rated instead of the next
+    one, so its comments and reactions can follow the medal."""
     if not can_vote(entry, user_id):
         raise PermissionError('Откройте оценивание через Telegram.')
     titles = stats._load_work_names(entry)['users']
@@ -330,6 +337,11 @@ def queue(entry, user_id, base='/hall', link=None, vote=None, target=None):
             count = db.execute('SELECT COUNT(*) FROM votes WHERE work_id=?', (work_id,)).fetchone()[0]
             if count >= MIN_VOTES:
                 db.execute('UPDATE works SET published_at=COALESCE(published_at,?) WHERE id=?', (now(), work_id))
+            if stay:
+                pending = db.execute('SELECT COUNT(*) ' + _PENDING, (user_id, user_id)).fetchone()[0]
+                work = _payload(row, [], base, link, full=True, titles=titles)
+                return dict(pending=pending, work=work, target_state='rated', level=level,
+                            **_social(db, work, user_id, base))
         if target is not None and vote is None:
             work_id = token_work_id(entry, target)
             row = db.execute('SELECT * FROM works WHERE id=? AND NOT is_deleted(message_id)', (work_id,)).fetchone()
@@ -342,7 +354,7 @@ def queue(entry, user_id, base='/hall', link=None, vote=None, target=None):
                 state = 'rated'
             # Select the target directly, never materialize/search the ordinary queue.
             work = _payload(row, [], base, link, full=True, titles=titles)
-            return dict(pending=None, work=work, target_state=state, comments=_discussion(db, work, user_id, base))
+            return dict(pending=None, work=work, target_state=state, **_social(db, work, user_id, base))
         return _queue(db, user_id, base, link, titles)
 
 
