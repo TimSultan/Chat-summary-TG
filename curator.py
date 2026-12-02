@@ -54,6 +54,19 @@ def database(entry, *, write=False):
             db.execute("INSERT OR IGNORE INTO meta VALUES ('started_at', ?)", (now(),))
             db.execute('PRAGMA user_version=1')
             db.commit()
+        if db.execute('PRAGMA user_version').fetchone()[0] < 2:
+            # Comments under any work on the hall (work_comments.py). `work` is the
+            # work's comment key, not a foreign key: contest works live in JSON, not here.
+            db.executescript("""
+            CREATE TABLE IF NOT EXISTS comments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, work TEXT NOT NULL,
+                user_id INTEGER NOT NULL, name TEXT NOT NULL, username TEXT,
+                anonymous INTEGER NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL,
+                deleted_at TEXT, deleted_by INTEGER);
+            CREATE INDEX IF NOT EXISTS comments_work ON comments(work, id);
+            CREATE INDEX IF NOT EXISTS comments_user ON comments(user_id, created_at);
+            PRAGMA user_version=2;
+            """)
         # Writers acquire SQLite's lock before reading the shared tombstones, so a
         # mutation waiting behind a deletion cannot validate against an old snapshot.
         if write:
@@ -245,7 +258,7 @@ def _payload(row, votes, base, link, hidden=False, full=False, titles=None):
     photos = json.loads(row['photos'])
     rating = result(votes, row['engagement'])
     username = (row['username'] or '').lstrip('@')
-    work = dict(id=row['id'], curator_work=True, author=dict(
+    work = dict(id=row['id'], curator_work=True, comment_key='p' + str(row['id']), author=dict(
         key=str(row['author_id']), name=row['name'], username=username or None,
         telegram=f'https://t.me/{username}' if re.fullmatch(r'[A-Za-z0-9_]{3,}', username) else None,
         avatar=f"{base}/avatar/{row['author_id']}"), posted_at=row['posted_at'],
@@ -339,8 +352,29 @@ def gallery(entry, base='/hall', link=None, month=None, author=None):
             condition, parameters = 'NOT is_deleted(w.message_id) AND w.month=? AND w.published_at IS NOT NULL', (month,)
         rows = db.execute('SELECT w.* FROM works w WHERE ' + condition + ' ORDER BY julianday(posted_at) DESC,id DESC', parameters).fetchall()
         votes = _votes(db, condition, parameters)
-        works = [_payload(r, votes.get(r['id'], []), base, link, full=True, titles=titles) for r in rows]
+        talk = comment_counts(db, ['p' + str(r['id']) for r in rows])
+        works = [dict(_payload(r, votes.get(r['id'], []), base, link, full=True, titles=titles),
+                      comments=talk.get('p' + str(r['id']), 0)) for r in rows]
         return dict(month=month, months=months, works=works, minimum=MIN_VOTES)
+
+
+def comment_counts(db, keys):
+    """{comment key: live comments} for the given works, through an open connection."""
+    keys, counts = sorted(set(keys)), {}
+    for start in range(0, len(keys), 500):
+        chunk = keys[start:start + 500]
+        counts.update({row[0]: row[1] for row in db.execute(
+            'SELECT work, COUNT(*) FROM comments WHERE deleted_at IS NULL AND work IN (%s) GROUP BY work'
+            % ','.join('?' * len(chunk)), chunk)})
+    return counts
+
+
+def comment_counts_for(entry, keys):
+    """The same, opening the store once -- and not at all when there is none yet."""
+    if not keys or not (hall._hall_dir() / hall._key(entry) / 'curator.sqlite3').exists():
+        return {}
+    with database(entry) as db:
+        return comment_counts(db, keys)
 
 
 def artist_score(works):

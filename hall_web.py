@@ -29,6 +29,7 @@ from aiohttp import web
 import hall_of_fame
 import curator
 import curator_web
+import comments_web
 import stats
 import voting
 
@@ -90,6 +91,7 @@ def _work_brief(base: str, contest: hall_of_fame.Contest, work: hall_of_fame.Wor
         # (hall_of_fame.Contest.medal_for), so the place alone cannot say.
         "medal": contest.medal_for(work),
         "author": _author(base, work.author_id, work.author_name, work.author_username),
+        "comment_key": f"c{contest.contest_id}:{work.entry_id}",
         "thumb": _photo_url(base, contest, work.thumb or first),
         "photo": _photo_url(base, contest, first),
     }
@@ -223,8 +225,16 @@ def contest_payload(hall: hall_of_fame.Hall, base: str, contest_id: str, link_ba
     if contest is None:
         return None
     payload = _contest_summary(base, contest)
-    payload["entries"] = [_work_full(base, contest, work, link_base) for work in contest.works]
+    payload["entries"] = _with_comment_counts(contest.entry, [_work_full(base, contest, work, link_base) for work in contest.works])
     return {"contest": payload}
+
+
+def _with_comment_counts(entry: str, works: list[dict]) -> list[dict]:
+    """Adds each contest work's comment count (one read of the comment store)."""
+    talk = curator.comment_counts_for(entry, [w["comment_key"] for w in works])
+    for work in works:
+        work["comments"] = talk.get(work["comment_key"], 0)
+    return works
 
 
 def artists_payload(hall: hall_of_fame.Hall, base: str, entry: str = '') -> dict:
@@ -257,13 +267,13 @@ def artist_payload(hall: hall_of_fame.Hall, base: str, key: str, link_base: str 
     entry = artist.entries[0][0].entry
     payload = _artist_summary(base, artist, rank, stats.curator_ids(entry, hall))
     payload["score"] = _score(artist.score())
-    payload["entries"] = [
+    payload["entries"] = _with_comment_counts(entry, [
         dict(_work_full(base, contest, work, link_base),
              contest_title=contest.label(), contest_week=contest.week(),
              contest_weekly=contest.is_weekly, contest_badge=contest.winner_badge(),
              contest_works=len(contest.works))
         for contest, work in artist.entries
-    ]
+    ])
     painted = curator.gallery(entry, base, link_base, author=artist.author_id)['works'] if artist.author_id is not None else []
     payload['painted'] = painted
     payload['curator_score'] = curator.artist_score(painted)
@@ -382,7 +392,11 @@ async def handle_avatar(request: web.Request) -> web.Response:
             if str(user_id) in hall_of_fame.snapshot(entry).by_key:
                 return True
             with curator.database(entry) as db:
-                return db.execute('SELECT 1 FROM works WHERE author_id=? LIMIT 1', (user_id,)).fetchone() is not None
+                # A portfolio author, or somebody who signed a comment with their name --
+                # never an anonymous one: the id is all an anonymous comment hides.
+                return db.execute('''SELECT 1 FROM works WHERE author_id=? UNION ALL
+                    SELECT 1 FROM comments WHERE user_id=? AND anonymous=0 AND deleted_at IS NULL LIMIT 1''',
+                    (user_id, user_id)).fetchone() is not None
         known = await asyncio.to_thread(is_known)
         if not known:
             raise web.HTTPNotFound()
@@ -429,6 +443,7 @@ def attach(app: web.Application, entry: str, log=print, route_prefix: str = ROUT
     app[_CHAT_CACHE_KEY] = {}
     app[_BOT_KEY] = (bot_username or "").lstrip("@")
     curator_web.attach(app, entry, prefix, _link_base)
+    comments_web.attach(app, entry, prefix)
     app.add_routes([
         web.get(prefix, handle_page),
         web.get(f"{prefix}/", handle_page),
@@ -715,6 +730,37 @@ PAGE_HTML = r"""<!doctype html>
   .lbInfo .sub { color: var(--muted); font-size: 13px; }
   .lbInfo .cap { font-size: 13px; margin-top: 4px; max-height: 3.2em; overflow: auto; }
   .lbInfo .go { flex: none; padding: 8px 12px; border-radius: 10px; background: var(--card-hi); font-size: 13px; font-weight: 700; }
+  .lbInfo button.go { border: 0; }
+
+  /* ------------------------------------------------------------------ comments */
+  .lbSheet { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); width: min(100%, 640px);
+             max-height: min(64%, 640px); z-index: 3; display: flex; flex-direction: column; background: var(--surface);
+             border: 1px solid var(--line); border-bottom: 0; border-radius: 18px 18px 0 0; box-shadow: 0 -10px 30px rgba(0,0,0,.45); }
+  .sheetHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px 6px 16px; }
+  .sheetHead .lbBtn { width: 36px; height: 36px; font-size: 16px; }
+  .sheetList { flex: 1; min-height: 72px; overflow: auto; padding: 0 16px 6px; overscroll-behavior: contain; }
+  .sheetList > .muted { margin: 10px 0; }
+  .comment { display: flex; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .comment:last-child { border-bottom: 0; }
+  .comment .body { flex: 1; min-width: 0; }
+  .comment .meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; font-size: 13px; color: var(--muted); }
+  .comment .meta .n { font-weight: 700; color: var(--fg); }
+  .comment .text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; margin-top: 1px; }
+  .ava.anon { background: #3a4654; }
+  .linkBtn { border: 0; background: none; padding: 0; color: var(--muted); font-size: 12px; text-decoration: underline; }
+  .sheetForm { border-top: 1px solid var(--line); padding: 10px 12px max(12px, env(safe-area-inset-bottom)); display: grid; gap: 8px; }
+  .sheetForm > .muted { margin: 0; font-size: 14px; }
+  .sheetForm textarea { width: 100%; min-height: 44px; max-height: 140px; resize: none; padding: 10px 12px; border-radius: 12px;
+                        border: 1px solid var(--line); background: var(--bg); color: var(--fg); font: inherit; }
+  .sheetForm textarea:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+  .sheetRow { display: flex; align-items: center; gap: 12px; }
+  .anonToggle { flex: 1; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; min-height: 40px; }
+  .anonToggle input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+  .sheetSend { width: auto; min-height: 40px; padding: 8px 18px; }
+  .sheetForm .error:empty { display: none; }
+  .sheetForm .error { margin: 0; font-size: 14px; }
+  .talk { position: absolute; right: 8px; top: 8px; border: 0; padding: 3px 9px; border-radius: 999px;
+          background: rgba(0,0,0,.62); color: #fff; font-size: 12px; font-weight: 700; }
   .ratingPanel {background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px}
   .reviewHead {display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
   .reviewHead h1 {margin:0}
@@ -779,6 +825,7 @@ PAGE_HTML = r"""<!doctype html>
   <button class="lbBtn lbNav prev" id="lbPrev" aria-label="Предыдущее фото">‹</button>
   <button class="lbBtn lbNav next" id="lbNext" aria-label="Следующее фото">›</button>
   <div class="lbInfo" id="lbInfo"></div>
+  <div class="lbSheet" id="lbSheet" hidden></div>
 </div>
 
 <script>
@@ -909,7 +956,8 @@ function workCard(work, sub, list, index) {
     h("div", {class: "pic", onclick: () => openLightbox(list, index)},
       picture(work.thumb, work.author.name),
       h("span", {class: placeClass}, work.medal ? `${medal(work.medal)} ${work.place}` : `#${work.place}`),
-      h("span", {class: "votes"}, votesLabel(work.votes))),
+      h("span", {class: "votes"}, votesLabel(work.votes)),
+      talkBadge(list, index)),
     h("a", {class: "foot", href: `#/artist/${work.author.key}`},
       avatar(work.author, "s"),
       h("div", {class: "txt"}, h("div", {class: "n"}, work.author.name), sub ? h("div", {class: "sub"}, sub) : null)));
@@ -1190,7 +1238,7 @@ function ratingLabel(work) {
 
 function paintedCard(work, list, index) {
   return h('article',{class:'card'},
-    h('div',{class:'pic',onclick:()=>openLightbox(list,index)},picture(work.thumb,work.author.name)),
+    h('div',{class:'pic',onclick:()=>openLightbox(list,index)},picture(work.thumb,work.author.name),talkBadge(list,index)),
     work.title ? h('h3',{class:'workTitle'},work.title) : null,
     h('div',{class:'votes'},ratingLabel(work)),
     h('a',{class:'foot',href:`#/artist/${work.author.key}`},avatar(work.author,'s'),
@@ -1339,7 +1387,7 @@ async function screenCurator(target) {
       choices.append(button);
     }
     const count=h('span',{class:'photoCount'},work.photos.length>1 ? `1 / ${work.photos.length}` : '');
-    const photos=h('div',{class:'reviewPhotos'},work.photos.map(url=>h('img',{src:url,alt:work.author.name,onclick:()=>openLightbox([work],0)})));
+    const photos=h('div',{class:'reviewPhotos'},work.photos.map(url=>h('img',{src:url,alt:work.author.name,onclick:()=>openLightbox([{...work,comment_key:null}],0)})));
     photos.addEventListener('scroll',()=>{
       const page=Math.round(photos.scrollLeft/(photos.clientWidth || 1))+1;
       count.textContent=`${Math.min(page,work.photos.length)} / ${work.photos.length}`;
@@ -1476,12 +1524,14 @@ function closeLightbox(fromHistory) {
   lb.hidden = true;
   document.body.style.overflow = "";
   strip.replaceChildren();
+  closeComments();
   if (!fromHistory) history.back();
   const telegram = tg();
   if (telegram && telegram.BackButton && isLanding(routePath())) telegram.BackButton.hide();
 }
 
 function showWork(index) {
+  closeComments();
   lbIndex = (index + lbList.length) % lbList.length;
   const work = lbList[lbIndex];
   const photos = (work.photos && work.photos.length) ? work.photos : [work.photo || work.thumb].filter(Boolean);
@@ -1502,7 +1552,8 @@ function showWork(index) {
       h("div", {class: "sub"}, where),
       work.title ? h("div", {class: "n"}, work.title) : null,
       work.text ? h("div", {class: "cap"}, work.text) : null),
-    work.post_url ? h("a", {class: "go", href: work.post_url, target: "_blank", rel: "noopener"}, "Пост в чате ↗") : null].filter(Boolean));
+    work.comment_key ? h("button", {class: "go talkBtn", type: "button", onclick: () => openComments(work)}, talkLabel(work.comments)) : null,
+    work.post_url ? h("a", {class: "go", href: work.post_url, target: "_blank", rel: "noopener"}, "Пост ↗") : null].filter(Boolean));
   const many = lbList.length > 1 || photos.length > 1;
   document.getElementById("lbPrev").hidden = !many;
   document.getElementById("lbNext").hidden = !many;
@@ -1523,7 +1574,9 @@ document.getElementById("lbNext").addEventListener("click", () => step(1));
 strip.addEventListener("click", (e) => { if (e.target === strip || e.target.classList.contains("ph")) closeLightbox(false); });
 document.addEventListener("keydown", (e) => {
   if (!lbOpen) return;
-  if (e.key === "Escape") closeLightbox(false);
+  // Typing a comment: the arrows move the caret, not to the next work.
+  if (e.target && /^(TEXTAREA|INPUT)$/.test(e.target.tagName)) { if (e.key === "Escape") closeComments(); return; }
+  if (e.key === "Escape") sheet.hidden ? closeLightbox(false) : closeComments();
   else if (e.key === "ArrowLeft") step(-1);
   else if (e.key === "ArrowRight") step(1);
 });
@@ -1532,6 +1585,128 @@ window.addEventListener("popstate", () => {
   if (afterClose) { const target = afterClose; afterClose = null; location.hash = target; }
 });
 window.addEventListener("hashchange", () => { if (lbOpen) closeLightbox(true); route(); });
+
+// ------------------------------------------------------------------- comments
+// A sheet over the photo viewer. Anybody reads; a Telegram user writes. «Анонимно» starts
+// off every time the sheet opens: a comment carries its author's name unless they say no.
+const sheet = document.getElementById("lbSheet");
+let sheetVersion = 0, sending = false;
+const talkLabel = (n) => n ? `💬 ${n}` : "💬 Обсудить";
+
+function talkBadge(list, index) {
+  const work = list[index];
+  if (!work || !work.comment_key || !work.comments) return null;
+  return h("button", {class: "talk", type: "button", "aria-label": `Комментарии: ${work.comments}`, onclick: (e) => {
+    e.stopPropagation(); openLightbox(list, index); openComments(work);
+  }}, `💬 ${work.comments}`);
+}
+
+function whenLabel(iso) {
+  const d = parseDate(iso);
+  if (!d) return "";
+  const time = `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const today = new Date();
+  if (d.toDateString() === today.toDateString()) return `сегодня, ${time}`;
+  return `${d.getDate()} ${MONTHS_GEN[d.getMonth()]}${d.getFullYear() !== today.getFullYear() ? " " + d.getFullYear() : ""}, ${time}`;
+}
+
+async function commentsRequest(path, body) {
+  const signed = initData();
+  if (body && !signed) throw new Error(NEEDS_TELEGRAM);
+  const response = await fetch(PREFIX + "/api/comments" + path, {
+    method: body ? "POST" : "GET", headers: {"Content-Type": "application/json", "X-Telegram-Init-Data": signed},
+    body: body ? JSON.stringify({...body, init_data: signed}) : undefined, cache: "no-store"}).catch(() => {
+      throw new Error("Нет соединения с сервером. Повторите попытку.");
+    });
+  let data;
+  try { data = await response.json(); }
+  catch (e) { throw new Error("Не удалось получить данные. Повторите попытку."); }
+  if (!response.ok) throw new Error(response.status === 401 ? NEEDS_TELEGRAM : (data.error || "Не удалось загрузить комментарии."));
+  return data;
+}
+
+function closeComments() {
+  sheetVersion++;
+  sending = false;
+  if (!sheet) return;
+  sheet.hidden = true;
+  sheet.replaceChildren();
+}
+
+function openComments(work) {
+  if (!work.comment_key) return;
+  closeComments();
+  const ctx = {work, version: sheetVersion,
+    list: h("div", {class: "sheetList", "aria-live": "polite"}, h("p", {class: "muted"}, "Загрузка комментариев…")),
+    title: h("b", {}, "Комментарии"), error: h("p", {class: "error", role: "alert"})};
+  sheet.replaceChildren(
+    h("div", {class: "sheetHead"}, ctx.title,
+      h("button", {class: "lbBtn", type: "button", "aria-label": "Закрыть комментарии", onclick: closeComments}, "✕")),
+    ctx.list, commentForm(ctx));
+  sheet.hidden = false;
+  commentsRequest("?work=" + encodeURIComponent(work.comment_key))
+    .then((data) => { if (ctx.version === sheetVersion) drawComments(ctx, data); })
+    .catch((e) => {
+      if (ctx.version !== sheetVersion) return;
+      ctx.list.replaceChildren(h("p", {class: "error"}, e.message),
+        h("button", {class: "chip", type: "button", onclick: () => openComments(work)}, "Повторить"));
+    });
+}
+
+function drawComments(ctx, data) {
+  ctx.work.comments = data.count;
+  const button = document.querySelector("#lbInfo .talkBtn");
+  if (button && lbList[lbIndex] === ctx.work) button.textContent = talkLabel(data.count);
+  responses.clear();   // the cards' counts are stale now
+  ctx.title.textContent = data.count ? `Комментарии · ${data.count}` : "Комментарии";
+  ctx.list.replaceChildren(...(data.comments.length ? data.comments.map((c) => commentItem(ctx, c))
+    : [h("p", {class: "muted"}, "Комментариев пока нет — напишите первый.")]));
+  ctx.list.scrollTop = ctx.list.scrollHeight;
+}
+
+function commentItem(ctx, c) {
+  const a = c.author;
+  const name = a.anonymous ? (c.mine ? "Аноним (вы)" : "Аноним") : a.name;
+  const who = a.telegram ? h("a", {class: "n", href: a.telegram, target: "_blank", rel: "noopener"}, name) : h("span", {class: "n"}, name);
+  const remove = c.can_delete ? h("button", {class: "linkBtn", type: "button", onclick: async () => {
+    if (!window.confirm(c.mine ? "Удалить ваш комментарий?" : "Удалить чужой комментарий как администратор?")) return;
+    remove.disabled = true; ctx.error.textContent = "";
+    try {
+      const data = await commentsRequest("/delete", {work: ctx.work.comment_key, id: c.id});
+      if (ctx.version === sheetVersion) drawComments(ctx, data);
+    } catch (e) { ctx.error.textContent = e.message; remove.disabled = false; }
+  }}, "Удалить") : null;
+  return h("div", {class: "comment"},
+    a.anonymous ? h("span", {class: "ava s anon"}, "?") : avatar(a, "s"),
+    h("div", {class: "body"}, h("div", {class: "meta"}, who, h("span", {}, whenLabel(c.created_at)), remove),
+      h("div", {class: "text"}, c.text)));
+}
+
+function commentForm(ctx) {
+  if (!initData()) {
+    return h("div", {class: "sheetForm"}, h("p", {class: "muted"}, "Писать комментарии можно из Telegram — откройте доску через бота."),
+      BOT ? h("a", {class: "chip", href: `https://t.me/${BOT}?start=hall`, target: "_blank", rel: "noopener"}, "Открыть бота") : null);
+  }
+  const text = h("textarea", {rows: "1", maxlength: "1000", placeholder: "Написать комментарий…", "aria-label": "Комментарий",
+    oninput: () => { text.style.height = "auto"; text.style.height = Math.min(text.scrollHeight + 2, 140) + "px"; }});
+  const anonymous = h("input", {type: "checkbox"});
+  const send = h("button", {class: "confirmRating sheetSend", type: "submit"}, "Отправить");
+  return h("form", {class: "sheetForm", onsubmit: async (e) => {
+    e.preventDefault();
+    if (sending || !text.value.trim()) return;
+    sending = true; send.disabled = true; ctx.error.textContent = "";
+    try {
+      const data = await commentsRequest("", {work: ctx.work.comment_key, text: text.value, anonymous: anonymous.checked === true});
+      if (ctx.version !== sheetVersion) return;
+      text.value = ""; text.style.height = "";
+      drawComments(ctx, data);
+    } catch (err) { ctx.error.textContent = err.message; }
+    finally { sending = false; send.disabled = false; }
+  }}, text,
+    h("div", {class: "sheetRow"},
+      h("label", {class: "anonToggle", title: "Имя и аватар не будут показаны никому"}, anonymous, "Анонимно"), send),
+    ctx.error);
+}
 
 // ------------------------------------------------------------------- boot
 // As soon as Telegram's script is in -- not on window "load", which also waits for every

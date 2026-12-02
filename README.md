@@ -1502,6 +1502,28 @@ shared persistent `DATA_DIR`. The background importer applies the migration and 
 older history automatically; do not manually edit or clear production databases. No
 external service or account changes are required.
 
+### Comments under works
+
+Every work on the hall — a `#япокрасил` portfolio work and every contest work — has
+comments (`work_comments.py`, `comments_web.py`). In the photo viewer «💬 Обсудить» (or
+«💬 N») opens a sheet over the photo; a card with comments shows «💬 N» and opens straight
+onto them. Anybody reads; writing needs signed Telegram initData, the same rule as rating.
+
+- A comment is signed with the author's Telegram name by default. «Анонимно» (off each
+  time the sheet opens) shows «Аноним» instead: no name, @tag, avatar or id leaves the
+  server for anybody, administrators included, and `/hall/avatar/<id>` serves only
+  people with a work or a signed comment. The id is stored so that the author can still
+  delete it and the hourly limit still counts it.
+- The author deletes their comment outright; a chat administrator (the vote's
+  `is_admin`, cached five minutes) can delete any, which keeps the row hidden with
+  `deleted_by`.
+- Up to 1000 characters, whitespace tidied; the same text twice within a minute posts
+  once; 30 comments per person per hour.
+- Not shown on the «Оценить работы» card: other people's opinions would anchor the medal.
+- Stored in `curator.sqlite3` (`comments`, schema version 2), keyed `p<work id>` or
+  `c<contest id>:<entry id>`. Every answer carries the work's fresh comments, so the page
+  never asks again; all store work runs in a worker thread.
+
 ### Keeping the history — votes, entrants and photos are never lost
 
 Every contest's record — who voted for what, who took part with which work, how it ended,
