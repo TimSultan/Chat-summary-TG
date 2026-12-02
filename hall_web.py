@@ -178,8 +178,7 @@ def _artist_summary(base: str, artist: hall_of_fame.Artist, rank: int, curator_k
     payload = _author(base, artist.author_id, artist.name, artist.username)
     payload.update({
         "rank": rank,
-        "curator": (rank <= curator.CURATORS and artist.author_id is not None
-                    if curator_keys is None else artist.key in curator_keys),
+        "curator": False,
         # What the leaderboard is ranked by (hall_of_fame._rank); the medals break a tie.
         "points": artist.score().points,
         "works": len(artist.entries),
@@ -491,6 +490,10 @@ PAGE_HTML = r"""<!doctype html>
   .section { margin-top: 38px; }
   .sectionHead { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
   .more { color: var(--accent); font-weight: 600; font-size: 14px; white-space: nowrap; }
+  .portfolioGrid button, .portfolioGrid input { min-height: 44px; }
+  .portfolioGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
+  .workTitle { margin: 10px 14px; overflow-wrap: anywhere; }
+  .ratingPanel input { width: 100%; min-width: 0; box-sizing: border-box; }
   .muted { color: var(--muted); }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
   .chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px;
@@ -715,8 +718,9 @@ PAGE_HTML = r"""<!doctype html>
       <a href="#/" data-r="">Зал славы</a>
       <a href="#/contests" data-r="contests">Хронология</a>
       <a href="#/artists" data-r="artists">Художники</a>
-      <a href="#/rated" data-r="rated">Медали кураторов</a>
-      <a href="#/curator" data-r="curator">Кабинет куратора</a>
+      <a href="#/rated" data-r="rated">Оценки работ</a>
+      <a href="#/curator" data-r="curator">Оценить работы</a>
+      <a href="#/profile" data-r="profile">Мой профиль</a>
       <a href="#/themes" data-r="themes">Тематические конкурсы</a>
     </nav>
   </div>
@@ -813,7 +817,7 @@ const medal = (place) => place === 1 ? "🥇" : place === 2 ? "🥈" : place ===
 async function load(path) {
   const url = PREFIX + "/api" + path;
   if (responses.has(url)) return responses.get(url);
-  const response = await fetch(url);
+  const response = await fetch(url, {cache:'no-store'});
   if (!response.ok) throw new Error(response.status === 404 ? "Такой страницы нет." : "Не получилось загрузить.");
   const data = await response.json();
   responses.set(url, data);
@@ -891,7 +895,7 @@ function artistRow(artist) {
     h("span", {class: rk}, artist.rank),
     avatar(artist, "m"),
     h("div", {class: "who"},
-      h("div", {class: "n"}, artist.name, artist.curator ? h('span', {class:'tag',title:'Куратор: может оценивать #япокрасил'}, ' 🎖 Куратор') : null),
+      h("div", {class: "n"}, artist.name),
       h("div", {class: "b"}, badgeLine(artist.badges) || (artist.username ? "@" + artist.username : worksLabel(artist.works)))),
     h("div", {class: "nums"},
       h("div", {class: "pts", title: `Очки: ${artist.points}`}, h("b", {}, artist.points), pointsLabel(artist.points).replace(/^\d+ /, "")),
@@ -940,7 +944,7 @@ async function screenHome() {
   const nodes = [
     h("h1", {}, "Доска почёта"),
     h("p", {class: "lead"}, `Все итоги конкурсов ${BRAND}: победители, их работы и вся хронология — от первой недели до сегодняшней.`),
-    h('a', {class:'chip',href:'#/rated'}, '🎖 Медали кураторов · #япокрасил'),
+    h('a', {class:'chip',href:'#/rated'}, '🎖 Оценки работ · #япокрасил'),
     h("div", {class: "chips"},
       h("span", {class: "chip"}, h("b", {}, data.stats.contests), plural(data.stats.contests, "конкурс", "конкурса", "конкурсов").replace(/^\d+ /, "")),
       h("span", {class: "chip"}, h("b", {}, data.stats.works), plural(data.stats.works, "работа", "работы", "работ").replace(/^\d+ /, "")),
@@ -1071,12 +1075,12 @@ async function screenArtist(key) {
     h("div", {class: "profile", style: "margin-top:14px"},
       avatar(artist, "l"),
       h("div", {},
-        h("div", {class: "n"}, artist.name, artist.curator ? h('span',{class:'chip'},'🎖 Куратор') : null),
+        h("div", {class: "n"}, artist.name),
         artist.telegram ? h("a", {class: "u", href: artist.telegram, target: "_blank", rel: "noopener"}, "@" + artist.username)
           : artist.username ? h("div", {class: "u"}, "@" + artist.username) : null,
         h("div", {class: "muted", style: "margin-top:4px"}, artist.rank ? `${artist.rank}-е место среди художников` : 'Портфолио художника'))),
     artist.curator_score ? h('p',{class:'chip'}, `🎨 ${artist.curator_score.rank} · ${artist.curator_score.score} / 10 · ${artist.curator_score.works} оценённых работ`) : null,
-    ...((artist.painted || []).length ? [section('Портфолио #япокрасил', '#/rated', 'Медали кураторов',
+    ...((artist.painted || []).length ? [section('Портфолио #япокрасил', '#/rated', 'Оценки работ',
       h('p',{class:'lead'},'Оценки и медали этого раздела не добавляют конкурсные очки.'),
       h('div',{class:'grid'},artist.painted.map((w,i)=>paintedCard(w,artist.painted,i))))] : []),
     h("div", {class: "tiles"},
@@ -1095,7 +1099,6 @@ async function screenArtist(key) {
 }
 
 function ratingLabel(work) {
-  if (work.rating_hidden) return h('div',{class:'ratingStatus'},'Оценка скрыта автором');
   if (!work.rating) return h('div',{class:'ratingStatus'},work.historical ? 'Из архива · без оценки' : `${work.ratings} из 5 оценок`);
   const r = work.rating;
   return h('div',{},
@@ -1108,6 +1111,7 @@ function ratingLabel(work) {
 function paintedCard(work, list, index) {
   return h('article',{class:'card'},
     h('div',{class:'pic',onclick:()=>openLightbox(list,index)},picture(work.thumb,work.author.name)),
+    work.title ? h('h3',{class:'workTitle'},work.title) : null,
     h('div',{class:'votes'},ratingLabel(work)),
     h('a',{class:'foot',href:`#/artist/${work.author.key}`},avatar(work.author,'s'),
       h('div',{class:'txt'},h('div',{class:'n'},work.author.name),h('div',{class:'sub'},dayLabel(work.posted_at)))));
@@ -1115,23 +1119,27 @@ function paintedCard(work, list, index) {
 
 function curatorRules() {
   return h('details',{class:'ratingPanel',style:'margin-top:18px'},h('summary',{},'Как работают оценки и медали'),
-    h('p',{},'Топ-15 конкурсного рейтинга получает значок куратора. Администратор может выдать этот значок другим участникам через бота. Каждый участник с доступом к оценке голосует за работу один раз; свои работы оценивать нельзя. Доступ к голосованию сам по себе не даёт значок куратора. В очередь идут #япокрасил с изображениями, опубликованные с 23 ноября 2026 года. Более ранний архив доступен в профилях.'),
+    h('p',{},'Оценивать работы могут все авторизованные участники Telegram. Каждый голосует за работу один раз; свои работы оценивать нельзя. В очередь входят подходящие оригинальные #япокрасил с изображениями за всё время, от новых к старым.'),
     h('p',{},'Оценивайте мастерство, подачу, творческую идею и общее впечатление. Уровни: без медали — 0, бронза — 4, серебро — 6, золото — 8. После 5 подтверждённых оценок результат публикуется; последующие оценки его пересчитывают. От 10 оценок одна самая низкая исключается, если отличается от остальных.'),
     h('p',{},'Реакции и комментарии к исходному посту добавляют до 2 баллов — одного уровня медали. Бонус = минимум из 2 и числа реакций и комментариев / (5 + 2 × средняя оценка). Для высокой оценки бонус набрать сложнее. Пороги медалей: бронза 4+, серебро 6+, золото 8+. Активность обновляется в фоне каждые 5 минут.'),
-    h('p',{},'Рейтинг покраса в профиле — среднее оценённых работ. Звания: начинающий, художник (4+), эксперт (6+), мастер (8+). Эти медали и звания считаются отдельно от итогов недели и месяца. Можно скрыть свои оценки в кабинете.'),
+    h('p',{},'Рейтинг покраса в профиле — среднее оценённых работ. Звания: начинающий, художник (4+), эксперт (6+), мастер (8+). Эти медали и звания считаются отдельно от итогов недели и месяца.'),
     h('a',{href:'https://www.puttyandpaint.com/info/scores-and-ranks',target:'_blank',rel:'noopener',class:'more'},'Вдохновлено Putty & Paint'));
 }
 
 async function curatorRequest(path, body) {
-  if ((path.startsWith('queue') || path==='preferences') && document.readyState!=='complete' && !window.Telegram) {
+  if ((path.startsWith('queue') || path==='profile' || path==='preferences') && document.readyState!=='complete' && !window.Telegram) {
     await new Promise(resolve=>window.addEventListener('load',resolve,{once:true}));
   }
   const initData = (window.Telegram && window.Telegram.WebApp.initData) || '';
   const response = await fetch(PREFIX+'/api/curator/'+path, {
     method:body ? 'POST':'GET', headers:{'Content-Type':'application/json','X-Telegram-Init-Data':initData},
-    body:body ? JSON.stringify({...body,init_data:initData}):undefined, cache:'no-store'});
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || (response.status===401 ? 'Открой кабинет через кнопку в боте.' : 'Не удалось загрузить данные.'));
+    body:body ? JSON.stringify({...body,init_data:initData}):undefined, cache:'no-store'}).catch(()=>{
+      throw new Error('Нет соединения с сервером. Повторите попытку.');
+    });
+  let data;
+  try { data = await response.json(); }
+  catch(e) { throw new Error('Не удалось получить данные. Повторите попытку.'); }
+  if (!response.ok) throw new Error(response.status===401 ? 'Откройте доску почёта через кнопку в Telegram-боте.' : (data.error || 'Не удалось загрузить данные.'));
   return data;
 }
 
@@ -1142,21 +1150,71 @@ async function screenRated() {
   let version=0;
   const draw = d => holder.replaceChildren(...(d.works.length ? d.works.map((w,i)=>paintedCard(w,d.works,i)) : [emptyState('За этот месяц пока нет работ с пятью оценками.')]));
   for (const month of data.months) picker.append(h('option',{value:month,selected:month===data.month},month));
-  picker.addEventListener('change',async()=>{
+  async function refresh() {
     const v=++version;
+    holder.replaceChildren(h('p',{class:'muted',role:'status'},'Загрузка оценок…'));
     try { const d=await curatorRequest('gallery?month='+encodeURIComponent(picker.value)); if(v===version) draw(d); }
-    catch(e) { holder.replaceChildren(emptyState(e.message)); }
-  });
+    catch(e) { if(v===version) holder.replaceChildren(emptyState(e.message),h('button',{class:'chip',onclick:refresh},'Повторить')); }
+  }
+  picker.addEventListener('change',refresh);
   draw(data);
-  document.title = `Медали кураторов · ${BRAND}`;
-  return [h('h1',{},'Медали кураторов'), h('p',{class:'lead'},'Новые работы #япокрасил, признанные кураторами. Каждый месяц — новая подборка, прошлые месяцы сохраняются.'),
+  document.title = `Оценки работ · ${BRAND}`;
+  return [h('h1',{},'Оценки работ'), h('p',{class:'lead'},'Работы #япокрасил с опубликованными оценками участников. Каждый месяц — новая подборка, прошлые месяцы сохраняются.'),
     picker,holder,curatorRules()];
 }
 
+async function screenProfile() {
+  document.title = `Мой профиль · ${BRAND}`;
+  const holder=h('div',{'aria-live':'polite'});
+  let busy=false;
+  function draw(data) {
+    const artist=data.artist, works=artist.painted || [], entries=artist.entries || [];
+    holder.replaceChildren(...[
+      h('div',{class:'profile'},avatar(artist,'l'),h('h2',{},artist.name)),
+      h('p',{class:'lead'},'Название и удаление меняют запись на сайте. Пост в Telegram и результаты завершённых конкурсов сохраняются.'),
+      artist.curator_score ? h('p',{class:'chip'},`${artist.curator_score.rank} · ${artist.curator_score.score} / 10`) : null,
+      works.length ? h('div',{class:'portfolioGrid',style:'margin-top:18px'},works.map((work,index)=>{
+        const input=h('input',{class:'search',type:'text',value:work.title || '',maxlength:data.title_max_length,
+          'aria-label':'Название работы',placeholder:'Без названия'});
+        const error=h('p',{class:'error',role:'alert'});
+        const save=h('button',{class:'chip',type:'submit'},'Сохранить название');
+        const remove=h('button',{class:'chip',type:'button',onclick:()=>mutate('delete')},'Удалить работу');
+        async function mutate(action) {
+          if (busy) return;
+          if (action==='delete' && !window.confirm('Удалить работу с сайта? Пост в Telegram останется. Восстановить запись синхронизацией нельзя.')) return;
+          busy=true; error.textContent='';
+          holder.querySelectorAll('button,input').forEach(el=>el.disabled=true);
+          save.textContent=action==='rename' ? 'Сохранение…' : 'Сохранить название';
+          remove.textContent=action==='delete' ? 'Удаление…' : 'Удалить работу';
+          try {
+            const next=await curatorRequest('profile',{action,work_id:work.id,title:input.value});
+            responses.clear(); draw(next);
+          } catch(e) { error.textContent=e.message; }
+          finally {
+            busy=false; holder.querySelectorAll('button,input').forEach(el=>el.disabled=false);
+            save.textContent='Сохранить название';remove.textContent='Удалить работу';
+          }
+        }
+        return h('div',{},paintedCard(work,works,index),h('form',{class:'ratingPanel',onsubmit:e=>{
+          e.preventDefault();mutate('rename');
+        }},input,h('div',{class:'chips'},save,remove),error));
+      })) : emptyState('Портфолио пока пусто. Опубликуйте оригинальную работу с изображениями и тегом #япокрасил в чате. После фоновой синхронизации она появится здесь.'),
+      entries.length ? section('Работы в завершённых конкурсах',`#/artist/${artist.key}`,'Публичный профиль',
+        h('div',{class:'grid'},entries.map((w,i)=>workCard(w,w.contest_title,entries,i)))) : null].filter(Boolean));
+  }
+  async function reload() {
+    holder.replaceChildren(h('p',{class:'muted'},'Загрузка профиля…'));
+    try { draw(await curatorRequest('profile')); }
+    catch(e) { holder.replaceChildren(emptyState(e.message),h('button',{class:'chip',onclick:reload},'Повторить'),
+      ...(BOT ? [h('a',{class:'chip',href:`https://t.me/${BOT}?start=hall`},'Открыть Telegram-бота')] : [])); }
+  }
+  await reload();
+  return [h('h1',{},'Мой профиль'),holder];
+}
+
 async function screenCurator(target) {
-  document.title = `Оценка Куратора · ${BRAND}`;
+  document.title = `Оценить работы · ${BRAND}`;
   const holder = h('div',{'aria-live':'polite'});
-  const settings = h('div',{class:'chips'});
   function clearTarget() {
     target=null;
     history.replaceState(history.state,'',location.pathname+location.search+'#/curator');
@@ -1164,16 +1222,11 @@ async function screenCurator(target) {
     if (visited.length) visited[visited.length-1]='curator';
   }
   const others=()=>h('button',{class:'chip',onclick:async()=>{
-    clearTarget();
-    try { draw(await curatorRequest('queue')); }
-    catch(e) { holder.replaceChildren(emptyState(e.message)); }
+    const button=holder.querySelector('button');
+    if (button) button.disabled=true;
+    try { const next=await curatorRequest('queue'); clearTarget(); draw(next); }
+    catch(e) { holder.replaceChildren(emptyState(e.message),others()); }
   }},'К остальным работам');
-  for (const [hidden,label] of [[true,'Скрыть мои оценки'],[false,'Показывать мои оценки']]) {
-    const button=h('button',{class:'chip',onclick:async()=>{
-      try { await curatorRequest('preferences',{hidden}); button.textContent='Сохранено'; responses.clear(); }
-      catch(e) { button.textContent=e.message; }
-    }},label); settings.append(button);
-  }
   function draw(data) {
     if (!data.work) {
       holder.replaceChildren(emptyState(data.target_state==='unavailable' ? 'Работа не найдена или недоступна для оценки.' : 'Спасибо за оценку. Больше работ на оценку нет.'),...(data.target_state ? [others()] : []));
@@ -1211,6 +1264,7 @@ async function screenCurator(target) {
               class:'reviewHandle',href:work.author.telegram,target:work.author.telegram ? '_blank' : null,
               rel:work.author.telegram ? 'noopener' : null},'@'+work.author.username) : null,
             h('p',{class:'muted'},dayLabel(work.posted_at)))),
+        work.title ? h('h3',{class:'workTitle'},work.title) : null,
         work.text ? h('p',{class:'ratingCaption'},work.text) : null,
         h('div',{class:'reviewPhotos'},work.photos.map(url=>h('img',{src:url,alt:work.author.name,onclick:()=>openLightbox([work],0)}))),
         work.post_url ? h('a',{class:'more reviewPost',href:work.post_url,target:'_blank',rel:'noopener'},'Пост в чате') : null,
@@ -1221,7 +1275,7 @@ async function screenCurator(target) {
   }
   try { draw(await curatorRequest('queue'+(target ? '?target='+encodeURIComponent(target) : ''))); }
   catch(e) { holder.replaceChildren(emptyState(e.message),...(target ? [others()] : [])); }
-  return [h('h1',{},'Оценка Куратора'),h('p',{class:'lead'},'Мастерство · подача · творческая идея · общее впечатление'),holder,settings,curatorRules()];
+  return [h('h1',{},'Оценить работы'),h('p',{class:'lead'},'Мастерство · подача · творческая идея · общее впечатление'),holder,curatorRules()];
 }
 
 async function screenThemes() {
@@ -1265,6 +1319,7 @@ function routePath() {
 }
 
 const ROUTES = [
+  [/^profile$/, () => screenProfile(), "profile"],
   [/^rated$/, screenRated, "rated"],
   [/^curator(?:\/([^/]+))?$/, screenCurator, "curator"],
   [/^$/, screenHome, ""],
@@ -1285,9 +1340,13 @@ async function route() {
   current = path;
   const match = ROUTES.map(([re, fn, nav]) => [re.exec(path), fn, nav]).find(([m]) => m) || [[""], screenHome, ""];
   const [m, fn, nav] = match;
-  for (const link of document.querySelectorAll("#nav a")) link.classList.toggle("on", link.dataset.r === nav);
+  for (const link of document.querySelectorAll("#nav a")) {
+    link.classList.toggle("on", link.dataset.r === nav);
+    if (link.dataset.r === nav) link.scrollIntoView({block:"nearest",inline:"nearest"});
+  }
   const telegram = tg();
   if (telegram && telegram.BackButton) path ? telegram.BackButton.show() : telegram.BackButton.hide();
+  if (nav === "profile") app.replaceChildren(h("p", {class:"muted",role:"status"}, "Загрузка профиля…"));
   try {
     const nodes = await fn(...m.slice(1));
     if (current !== path) return;  // the reader moved on while this was loading
@@ -1338,7 +1397,7 @@ function showWork(index) {
     (lbList.length > 1 ? `Работа ${lbIndex + 1} из ${lbList.length}` : "") + (photos.length > 1 ? ` · ${photos.length} фото` : "");
   const where = work.curator_work ? ratingLabel(work) : [work.contest_title, work.medal ? `${medal(work.medal)} ${work.place} место` : `${work.place} место`, votesLabel(work.votes)]
     .filter(Boolean).join(" · ");
-  document.getElementById("lbInfo").replaceChildren(
+  document.getElementById("lbInfo").replaceChildren(...[
     avatar(work.author, "m"),
     h("div", {class: "txt"},
       h("a", {class: "n", href: `#/artist/${work.author.key}`, onclick: (e) => {
@@ -1347,8 +1406,9 @@ function showWork(index) {
         e.preventDefault(); afterClose = `#/artist/${work.author.key}`; closeLightbox(false);
       }}, work.author.name),
       h("div", {class: "sub"}, where),
+      work.title ? h("div", {class: "n"}, work.title) : null,
       work.text ? h("div", {class: "cap"}, work.text) : null),
-    work.post_url ? h("a", {class: "go", href: work.post_url, target: "_blank", rel: "noopener"}, "Пост в чате ↗") : null);
+    work.post_url ? h("a", {class: "go", href: work.post_url, target: "_blank", rel: "noopener"}, "Пост в чате ↗") : null].filter(Boolean));
   const many = lbList.length > 1 || photos.length > 1;
   document.getElementById("lbPrev").hidden = !many;
   document.getElementById("lbNext").hidden = !many;

@@ -1,4 +1,4 @@
-"""Curator endpoints mounted inside the existing Hall / Telegram voting application."""
+"""Work-rating and personal portfolio endpoints mounted inside the existing Hall / Telegram voting application."""
 
 import asyncio
 import re
@@ -63,7 +63,38 @@ def attach(app, entry, prefix, link_base):
             return {'hidden': body['hidden']}
         return await respond(request, save, private=True)
 
+    async def profile(request):
+        from vote_web import _authenticate
+        import hall_web
+        import hall_of_fame
+        body = None
+        if request.method == 'POST':
+            try:
+                body = await request.json()
+            except (ValueError, UnicodeDecodeError):
+                raise web.HTTPBadRequest()
+            if not isinstance(body, dict):
+                raise web.HTTPBadRequest()
+        user = await _authenticate(request, body)
+        link = await link_base(request)
+
+        def build():
+            if body is not None:
+                curator.manage_work(entry, user['id'], str(body.get('work_id', '')),
+                                    body.get('action'), body.get('title'))
+            data = hall_web.artist_payload(hall_of_fame.snapshot(entry), prefix, str(user['id']), link, entry)
+            if data is None:
+                name = ' '.join(str(user.get(k) or '') for k in ('first_name', 'last_name')).strip() or 'Мой профиль'
+                data = {'artist': dict(key=str(user['id']), name=name, username=user.get('username'),
+                                      avatar=None, painted=[], entries=[], badges=[], points=0)}
+            data['owner'] = True
+            data['title_max_length'] = curator.stats.WORK_NAME_MAX_CHARS
+            return data
+        return await respond(request, build, private=True)
+
     app.add_routes([
+        web.get(prefix + '/api/curator/profile', profile),
+        web.post(prefix + '/api/curator/profile', profile),
         web.get(prefix + '/api/curator/gallery', gallery),
         web.get(prefix + '/api/curator/queue', queue),
         web.post(prefix + '/api/curator/queue', queue),

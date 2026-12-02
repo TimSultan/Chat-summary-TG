@@ -95,8 +95,9 @@ async def capture_live(client, entity, entry, message, cfg, log=print, *, api=No
 
 async def sync(client, entry, log=print):
     """Backfill all old posts once, then scan since the last successful sync on restart.
-    A pending eligibility extension also re-scans its earlier boundary, even when the
-    normal import cursor has advanced. A failed pass does not acknowledge the backfill.
+    A pending full-history migration re-scans all dates even when the normal cursor
+    has advanced. Known works resume without media downloads; a failed pass never
+    acknowledges completion.
     """
     from telegram_fetch import resolve_chat
     entity = await resolve_chat(client, entry)
@@ -109,8 +110,8 @@ async def sync(client, entry, log=print):
             since = metadata.get('rating_backfill_since')
             pending = since and metadata.get('rating_backfill_completed_since') != since
             previous = metadata.get('synced_at')
-            if previous and pending:
-                previous = min(datetime.fromisoformat(previous), datetime.fromisoformat(since)).isoformat()
+            if pending:
+                previous = None  # Replay all history once, even after an interrupted old import.
             return previous, since if pending else None
 
     previous, backfill_since = await asyncio.to_thread(cursor)

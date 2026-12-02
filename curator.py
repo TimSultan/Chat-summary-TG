@@ -1,11 +1,10 @@
-"""Independent #япокрасил portfolio and curator medals. All functions do blocking work;
+"""Independent #япокрасил portfolio and work ratings. All functions do blocking work;
 call the complete operation in a worker thread. SQLite transactions make confirmations
 idempotent across tabs and restarts; contest records and their points are never changed.
 """
 
 import hashlib
 import json
-import os
 import re
 import sqlite3
 from contextlib import contextmanager
@@ -13,14 +12,12 @@ from datetime import datetime, timezone
 
 import hall_of_fame as hall
 import stats
-from app_time import resolve_timezone
 
 MIN_VOTES = 5
 CURATORS = stats.CURATOR_TOP
 LEVELS = {0: "Без медали", 4: "Бронза", 6: "Серебро", 8: "Золото"}
-# Requested on 2026-12-01: include the previous calendar week as well as new posts.
-# Keep this date fixed across restarts; a rolling cutoff would strand unrated works.
-RATING_BACKFILL_DATE = '2026-11-23'
+# Versioned full-history migration; no date boundary for valid image posts.
+RATING_BACKFILL_DATE = '1970-01-01'
 
 
 def now():
@@ -28,7 +25,7 @@ def now():
 
 
 @contextmanager
-def database(entry):
+def database(entry, *, write=False):
     root = hall._hall_dir() / hall._key(entry)
     root.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(root / "curator.sqlite3", timeout=15)
@@ -57,6 +54,12 @@ def database(entry):
             db.execute("INSERT OR IGNORE INTO meta VALUES ('started_at', ?)", (now(),))
             db.execute('PRAGMA user_version=1')
             db.commit()
+        # Writers acquire SQLite's lock before reading the shared tombstones, so a
+        # mutation waiting behind a deletion cannot validate against an old snapshot.
+        if write:
+            db.execute('BEGIN IMMEDIATE')
+        deleted = stats._load_deleted_figurines(entry)['posts']
+        db.create_function('is_deleted', 1, lambda message_id: str(message_id) in deleted)
         yield db
         db.commit()
     except BaseException:
@@ -67,22 +70,15 @@ def database(entry):
 
 
 def initialize(entry):
-    stats.ensure_curator_badge(entry)
-    with database(entry) as db:
-        db.execute('BEGIN IMMEDIATE')
+    with database(entry, write=True) as db:
         started = db.execute("SELECT value FROM meta WHERE key='started_at'").fetchone()[0]
-        requested = datetime.fromisoformat(RATING_BACKFILL_DATE).replace(tzinfo=resolve_timezone()).astimezone(timezone.utc).isoformat()
-        metadata = dict(db.execute("SELECT key,value FROM meta WHERE key IN ('rating_started_at','rating_backfill_since')"))
-        if metadata.get('rating_backfill_since') != requested:
-            # One transaction and one bulk UPDATE, including works already imported as
-            # historical. Extend eligibility only; never reset votes or publication.
-            floor = min(datetime.fromisoformat(metadata.get('rating_started_at', started)),
-                        datetime.fromisoformat(requested)).astimezone(timezone.utc).isoformat()
-            promoted = db.execute('''UPDATE works SET eligible=1
-                WHERE eligible=0 AND julianday(posted_at)>=julianday(?)''', (floor,)).rowcount
+        marker = 'all-history-v1'
+        previous = db.execute("SELECT value FROM meta WHERE key='rating_backfill_since'").fetchone()
+        if not previous or previous[0] != marker:
+            promoted = db.execute('UPDATE works SET eligible=1 WHERE eligible=0').rowcount
             db.executemany('INSERT INTO meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', [
-                ('rating_started_at', floor), ('rating_backfill_since', requested),
-                ('rating_backfill_promoted', str(promoted)),
+                ('rating_started_at', '1970-01-01T00:00:00+00:00'),
+                ('rating_backfill_since', marker), ('rating_backfill_promoted', str(promoted)),
             ])
         return started
 
@@ -95,9 +91,11 @@ def _rating_started_at(db):
 def known_work(entry, work_id, engagement, image_count):
     """Refresh community activity without downloading known albums on every scan."""
     with database(entry) as db:
-        row = db.execute('SELECT photos FROM works WHERE id=?', (work_id,)).fetchone()
+        row = db.execute('SELECT photos,is_deleted(message_id) AS deleted FROM works WHERE id=?', (work_id,)).fetchone()
         if not row:
             return False
+        if row['deleted']:
+            return True
         db.execute('UPDATE works SET engagement=? WHERE id=?', (max(0, engagement), work_id))
         photos = json.loads(row[0])
         return len(photos) == image_count and all((hall.media_dir(entry, 'curator') / p).is_file() for p in photos)
@@ -107,7 +105,7 @@ def missing_media(entry):
     if not (hall._hall_dir() / hall._key(entry) / 'curator.sqlite3').exists():
         return []
     with database(entry) as db:
-        return [r['message_id'] for r in db.execute('SELECT message_id,photos FROM works')
+        return [r['message_id'] for r in db.execute('SELECT message_id,photos FROM works WHERE NOT is_deleted(message_id)')
                 if any(not (hall.media_dir(entry, 'curator') / p).is_file() for p in json.loads(r['photos']))]
 
 
@@ -116,15 +114,8 @@ def is_curator(entry, user_id, snapshot=None):
 
 
 def can_vote(entry, user_id):
-    """Voting permission for an authenticated Telegram user, separate from the badge.
-
-    Open by default. Read at each access check; changing a deployment's environment
-    requires restarting its processes. Never use this for role display or notices.
-    """
-    if not str(user_id).isdecimal() or int(user_id) <= 0:
-        return False
-    flag = os.getenv('CURATOR_VOTING_OPEN', '1').strip().lower()
-    return flag in ('', '1', 'true', 'yes', 'on') or is_curator(entry, user_id)
+    """All authenticated participants can rate; legacy deployment flags are ignored."""
+    return str(user_id).isdecimal() and int(user_id) > 0
 
 
 def work_token(entry, work_id):
@@ -148,16 +139,14 @@ def mark_live_work(entry, work_id):
     """Register live intent before racing the background importer. Existing works
     (including media repairs) never acquire a new receipt. Keep pending intent on crash.
     """
-    with database(entry) as db:
-        db.execute('BEGIN IMMEDIATE')
+    with database(entry, write=True) as db:
         db.execute('''INSERT OR IGNORE INTO meta(key,value)
             SELECT ?, 'pending' WHERE NOT EXISTS (SELECT 1 FROM works WHERE id=?)''',
             ('receipt:' + work_id, work_id))
 
 
 def claim_receipt(entry, work_id):
-    with database(entry) as db:
-        db.execute('BEGIN IMMEDIATE')
+    with database(entry, write=True) as db:
         row = db.execute('SELECT message_id FROM works WHERE id=?', (work_id,)).fetchone()
         if row and db.execute("UPDATE meta SET value='sending' WHERE key=? AND value='pending'",
                               ('receipt:' + work_id,)).rowcount == 1:
@@ -173,27 +162,28 @@ def add_work(entry, *, work_id, author_id, name, username, text, posted_at,
              message_id, images, engagement=0):
     """One album is one work. Replays and byte-identical reposts never create a new vote.
     images are (filename, bytes), downloaded asynchronously by curator_ingest.
-    Works before the persisted rating cutoff remain in portfolios outside the queue.
+    All valid historical works are eligible; imported data never grants XP.
     """
     if not images or author_id is None:
         return False
     fingerprint = hashlib.sha256(b"".join(sorted(hashlib.sha256(b).digest() for _, b in images))).hexdigest()
-    with database(entry) as db:
-        db.execute('BEGIN IMMEDIATE')
-        existing = db.execute("SELECT id,posted_at,eligible FROM works WHERE id=? OR (author_id=? AND fingerprint=?)",
+    with database(entry, write=True) as db:
+        existing = db.execute("SELECT id,posted_at,eligible,message_id,is_deleted(message_id) AS deleted FROM works WHERE id=? OR (author_id=? AND fingerprint=?)",
                               (work_id, author_id, fingerprint)).fetchone()
+        if db.execute('SELECT is_deleted(?)', (message_id,)).fetchone()[0] or (existing and existing['deleted']):
+            return False
         if existing:
             if existing[0] != work_id:
                 # Backfill may encounter the original after its fresh repost. Keep
-                # the earliest post and remove accidental queue eligibility/medals.
+                # the earliest post without changing votes or published results.
                 date = datetime.fromisoformat(posted_at)
                 if date < datetime.fromisoformat(existing['posted_at']):
-                    eligible = date >= _rating_started_at(db)
+                    eligible = True
+                    old_title = stats.work_names_for_user(entry, author_id).get(str(existing['message_id']))
+                    if old_title is not None:
+                        stats.set_work_name(entry, author_id, message_id, old_title)
                     db.execute('UPDATE works SET posted_at=?,month=?,message_id=?,eligible=?,engagement=? WHERE id=?',
                                (posted_at,date.strftime('%Y-%m'),message_id,int(eligible),engagement,existing[0]))
-                    if not eligible:
-                        db.execute('DELETE FROM votes WHERE work_id=?', (existing[0],))
-                        db.execute('UPDATE works SET published_at=NULL WHERE id=?', (existing[0],))
                 return False
             db.execute("UPDATE works SET engagement=? WHERE id=?", (max(0, engagement), existing[0]))
             old = db.execute('SELECT photos,thumb FROM works WHERE id=?', (work_id,)).fetchone()
@@ -215,7 +205,7 @@ def add_work(entry, *, work_id, author_id, name, username, text, posted_at,
                 db.execute('UPDATE works SET thumb=? WHERE id=?', (thumb, work_id))
             return False
         date = datetime.fromisoformat(posted_at)
-        eligible = date >= _rating_started_at(db)
+        eligible = True
         directory = hall.media_dir(entry, 'curator')
         directory.mkdir(parents=True, exist_ok=True)
         names = []
@@ -251,7 +241,7 @@ def result(levels, engagement=0):
                 medal=medal, ratings=len(levels))
 
 
-def _payload(row, votes, base, link, hidden=False, full=False):
+def _payload(row, votes, base, link, hidden=False, full=False, titles=None):
     photos = json.loads(row['photos'])
     rating = result(votes, row['engagement'])
     username = (row['username'] or '').lstrip('@')
@@ -260,7 +250,8 @@ def _payload(row, votes, base, link, hidden=False, full=False):
         telegram=f'https://t.me/{username}' if re.fullmatch(r'[A-Za-z0-9_]{3,}', username) else None,
         avatar=f"{base}/avatar/{row['author_id']}"), posted_at=row['posted_at'],
         month=row['month'], thumb=f"{base}/media/curator/{row['thumb'] or photos[0]}",
-        rating=None if hidden else rating, rating_hidden=hidden, ratings=len(votes),
+        title=((titles or {}).get(str(row['author_id'])) or {}).get(str(row['message_id']), ''),
+        rating=rating if row['published_at'] else None, ratings=len(votes),
         historical=not bool(row['eligible']),
         post_url=f"{link}/{row['message_id']}" if link else None)
     if full:
@@ -275,27 +266,27 @@ def _votes(db, condition, parameters):
     return votes
 
 
-def _queue(db, user_id, base, link):
-    condition = '''FROM works w WHERE eligible=1 AND author_id!=?
+def _queue(db, user_id, base, link, titles):
+    condition = '''FROM works w WHERE eligible=1 AND NOT is_deleted(message_id) AND author_id!=?
         AND NOT EXISTS (SELECT 1 FROM votes v WHERE v.work_id=w.id AND v.user_id=?)
         '''
     pending = db.execute('SELECT COUNT(*) ' + condition, (user_id, user_id)).fetchone()[0]
-    row = db.execute('SELECT * ' + condition + ' ORDER BY posted_at,id LIMIT 1', (user_id, user_id)).fetchone()
-    # No other curators' scores are disclosed while deciding: avoid anchoring.
-    work = _payload(row, [], base, link, full=True) if row else None
+    row = db.execute('SELECT * ' + condition + ' ORDER BY julianday(posted_at) DESC,id DESC LIMIT 1', (user_id, user_id)).fetchone()
+    # No other participants' scores are disclosed while deciding: avoid anchoring.
+    work = _payload(row, [], base, link, full=True, titles=titles) if row else None
     return dict(pending=pending, work=work)
 
 
 def queue(entry, user_id, base='/hall', link=None, vote=None, target=None):
     if not can_vote(entry, user_id):
-        raise PermissionError('Оценивать работы могут кураторы: топ-15 холла и участники со значком «Куратор».')
-    with database(entry) as db:
+        raise PermissionError('Откройте оценивание через Telegram.')
+    titles = stats._load_work_names(entry)['users']
+    with database(entry, write=vote is not None) as db:
         if vote is not None:
             work_id, level = vote
             if type(level) is not int or level not in LEVELS:
                 raise ValueError('Выбери уровень медали.')
-            db.execute('BEGIN IMMEDIATE')
-            row = db.execute('SELECT * FROM works WHERE id=?', (work_id,)).fetchone()
+            row = db.execute('SELECT * FROM works WHERE id=? AND NOT is_deleted(message_id)', (work_id,)).fetchone()
             if row is None or not row['eligible']:
                 raise ValueError('Эта работа недоступна для оценки.')
             if row['author_id'] == int(user_id):
@@ -310,7 +301,7 @@ def queue(entry, user_id, base='/hall', link=None, vote=None, target=None):
                 db.execute('UPDATE works SET published_at=COALESCE(published_at,?) WHERE id=?', (now(), work_id))
         if target is not None and vote is None:
             work_id = token_work_id(entry, target)
-            row = db.execute('SELECT * FROM works WHERE id=?', (work_id,)).fetchone()
+            row = db.execute('SELECT * FROM works WHERE id=? AND NOT is_deleted(message_id)', (work_id,)).fetchone()
             if row is None or not row['eligible']:
                 return dict(pending=0, work=None, target_state='unavailable')
             state = 'ready'
@@ -319,18 +310,18 @@ def queue(entry, user_id, base='/hall', link=None, vote=None, target=None):
             elif db.execute('SELECT 1 FROM votes WHERE work_id=? AND user_id=?', (work_id, user_id)).fetchone():
                 state = 'rated'
             # Select the target directly, never materialize/search the ordinary queue.
-            return dict(pending=None, work=_payload(row, [], base, link, full=True), target_state=state)
-        return _queue(db, user_id, base, link)
+            return dict(pending=None, work=_payload(row, [], base, link, full=True, titles=titles), target_state=state)
+        return _queue(db, user_id, base, link, titles)
 
 
 def button(entry, user_id):
     if not can_vote(entry, user_id):
         return None
     with database(entry) as db:
-        count = db.execute('''SELECT COUNT(*) FROM works w WHERE eligible=1 AND author_id!=?
+        count = db.execute('''SELECT COUNT(*) FROM works w WHERE eligible=1 AND NOT is_deleted(message_id) AND author_id!=?
             AND NOT EXISTS (SELECT 1 FROM votes v WHERE v.work_id=w.id AND v.user_id=?)''',
             (user_id, user_id)).fetchone()[0]
-    return {'text': f'🎖 Оценка Куратора ({count})', 'callback_data': f'curator:{user_id}'}
+    return {'text': f'🎖 Оценить работы ({count})', 'callback_data': f'curator:{user_id}'}
 
 
 def gallery(entry, base='/hall', link=None, month=None, author=None):
@@ -338,17 +329,17 @@ def gallery(entry, base='/hall', link=None, month=None, author=None):
     if not (hall._hall_dir() / hall._key(entry) / 'curator.sqlite3').exists():
         return dict(month=month, months=[month], works=[], minimum=MIN_VOTES)
     with database(entry) as db:
-        hidden = {r[0] for r in db.execute('SELECT user_id FROM preferences WHERE hidden=1')}
-        months = [r[0] for r in db.execute('SELECT DISTINCT month FROM works WHERE published_at IS NOT NULL ORDER BY month DESC')]
+        titles = stats._load_work_names(entry)['users']
+        months = [r[0] for r in db.execute('SELECT DISTINCT month FROM works WHERE published_at IS NOT NULL AND NOT is_deleted(message_id) ORDER BY month DESC')]
         if month not in months:
             months = sorted(set(months + [month]), reverse=True)
         if author is not None:
-            condition, parameters = 'w.author_id=?', (author,)
+            condition, parameters = 'NOT is_deleted(w.message_id) AND w.author_id=?', (author,)
         else:
-            condition, parameters = 'w.month=? AND w.published_at IS NOT NULL', (month,)
-        rows = db.execute('SELECT w.* FROM works w WHERE ' + condition + ' ORDER BY posted_at DESC', parameters).fetchall()
+            condition, parameters = 'NOT is_deleted(w.message_id) AND w.month=? AND w.published_at IS NOT NULL', (month,)
+        rows = db.execute('SELECT w.* FROM works w WHERE ' + condition + ' ORDER BY julianday(posted_at) DESC,id DESC', parameters).fetchall()
         votes = _votes(db, condition, parameters)
-        works = [_payload(r, votes.get(r['id'], []), base, link, r['author_id'] in hidden, full=True) for r in rows]
+        works = [_payload(r, votes.get(r['id'], []), base, link, full=True, titles=titles) for r in rows]
         return dict(month=month, months=months, works=works, minimum=MIN_VOTES)
 
 
@@ -367,7 +358,7 @@ def painters(entry, base='/hall'):
         return []
     with database(entry) as db:
         rows = db.execute('''SELECT author_id,name,username,COUNT(*) AS works,MAX(posted_at)
-            FROM works GROUP BY author_id ORDER BY name COLLATE NOCASE''')
+            FROM works WHERE NOT is_deleted(message_id) GROUP BY author_id ORDER BY name COLLATE NOCASE''')
         return [dict(key=str(r['author_id']), name=r['name'], username=r['username'],
                      works=r['works'], avatar=f"{base}/avatar/{r['author_id']}") for r in rows]
 
@@ -375,6 +366,33 @@ def painters(entry, base='/hall'):
 def set_hidden(entry, user_id, hidden):
     if type(hidden) is not bool:
         raise ValueError('Некорректная настройка.')
-    with database(entry) as db:
-        db.execute('INSERT INTO preferences VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET hidden=excluded.hidden',
-                   (user_id, int(hidden)))
+    if hidden:
+        raise ValueError('Скрытие результатов отключено.')
+    # Compatibility endpoint: do not write obsolete preferences.
+
+
+def manage_work(entry, user_id, work_id, action, title=None):
+    """Use the cabinet's message-keyed names and durable deletion tombstones.
+
+    Keep the SQLite row and votes for deduplication and audit. Contest snapshots and
+    the original Telegram post are untouched. The write lock serializes web mutations.
+    """
+    with database(entry, write=True) as db:
+        row = db.execute('SELECT * FROM works WHERE id=?', (work_id,)).fetchone()
+        if row is None:
+            raise ValueError('Работа не найдена.')
+        if row['author_id'] != int(user_id):
+            raise PermissionError('Изменять можно только свои работы.')
+        if action == 'delete':
+            stats.delete_figurine_submission(entry, user_id, row['message_id'], user_id, row['name'])
+        elif action == 'rename':
+            if not isinstance(title, str):
+                raise ValueError('Введите название текстом.')
+            clean = ' '.join(title.split())
+            if len(clean) > stats.WORK_NAME_MAX_CHARS or any(ord(c) < 32 for c in clean):
+                raise ValueError(f'Название должно содержать не больше {stats.WORK_NAME_MAX_CHARS} символов.')
+            if db.execute('SELECT is_deleted(?)', (row['message_id'],)).fetchone()[0]:
+                raise ValueError('Работа удалена.')
+            stats.set_work_name(entry, user_id, row['message_id'], clean)
+        else:
+            raise ValueError('Неизвестное действие.')

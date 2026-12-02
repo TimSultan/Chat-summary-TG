@@ -1417,99 +1417,83 @@ Configure with `STRANGERHANDS_MIRROR_URL` (`https://strangerhands.com`) and
 `STRANGERHANDS_MIRROR_TOKEN` (the site's `COMPETITION_SYNC_TOKEN`); either blank and the
 mirror is off. Tests: `tests/test_site_mirror.py`.
 
-### Curator medals for `#япокрасил`
+### Work ratings and personal portfolios for `#япокрасил`
 
-An independent recognition system at `/hall#/rated`, inspired by
-[Putty & Paint](https://www.puttyandpaint.com/info/scores-and-ranks). It never changes
-weekly/monthly contest results, medals, or leaderboard points. The current top 15 artists
-in the contest leaderboard have a **🎖 Куратор** badge and permission to assess new works.
-The same functional badge is registered in the bot's `/badge` catalogue at startup:
-administrators can grant it to additional participants using **🎁 Выдать значок** or
-**🤫 Выдать без уведомления**. A manual grant gives immediate access to the same queue,
-also appears in `/stat`, the cabinet's badge list and the Hall, and remains after leaving
-the top 15. This role badge never stacks. **➖ Забрать у участника** removes badge and
-curator-only access (including automatic top-15 access) until the administrator grants it again.
-Its fixed system definition cannot be renamed or deleted.
+**Оценить работы** (`/hall#/curator`) is available to every participant authenticated
+with verified Telegram initData. **Оценки работ** (`/hall#/rated`) shows published
+results. The retired role, automatic top-15 designation, system badge and invitation
+campaign are disabled. `CURATOR_VOTING_OPEN` and `CURATOR_CABINET_NOTICE` no longer
+restrict access or trigger messages. Existing SQLite votes, callback IDs, `/curator`,
+its old Russian alias, `start=curator`, and work links remain compatible.
 
-**Temporary open voting is enabled by default**, including when `CURATOR_VOTING_OPEN`
-is unset (or blank). Every authenticated Telegram user can open the queue and confirm
-ratings; this grants no badge or curator status and does not expand curator notices.
-To restore curator-only voting, set **`CURATOR_VOTING_OPEN=0`** in the deployment
-environment and **restart the bot and web processes**. Set `CURATOR_VOTING_OPEN=1` and
-restart to reopen it. With open voting disabled, the existing top-15, manual-grant and
-revocation rules apply. Switching either way preserves every SQLite vote, its inclusion
-in rating averages and counts, and published results, regardless of the voter's current
-role. Self-rating, immutable confirmations and work-medal rules remain unchanged.
+- **Мой профиль** (`/hall#/profile`) identifies its owner exclusively from signed initData,
+  including users without contest history. Outside Telegram it explains how to open the
+  app through the bot. An empty portfolio explains how to submit an original image post.
+  Each owned painting has a title field and a confirmed delete action. Titles use the
+  cabinet's message-keyed names (`stats.set_work_name`), allow an empty name to reset,
+  normalize whitespace and enforce `WORK_NAME_MAX_CHARS`; the UI renders names as text.
+  Mutations return the refreshed profile directly without a follow-up GET. Buttons are
+  disabled while saving; failures preserve the input and allow retry.
+- Deletion removes the website entry, its painting score and its contribution to stats
+  using the existing `stats.delete_figurine_submission` tombstone semantics. It does
+  **not** delete the Telegram post or alter completed contest snapshots, points or medals.
+  The SQLite row and its votes remain for audit and fingerprint deduplication. Queue,
+  gallery, profiles and importer all consult the same tombstones, including deletions
+  made through the bot. Reimport and media repair cannot restore a deleted entry or
+  overwrite its title. The shared JSON mutations are serialized and atomically replaced.
+- Original image posts with the exact `#япокрасил` tag are eligible **for all dates**.
+  Albums count once, with a caption on any photo; image documents are supported.
+  Forwards, other tags, and byte-identical reposts by the same author create no extra
+  entry. The queue sorts by original timestamp newest first, with descending work ID
+  for ties, and excludes the voter's own, deleted and already rated works.
+- Startup performs an idempotent, transactional bulk eligibility migration. The versioned
+  `all-history-v1` backfill marker requests a full historical scan even if an old sync
+  cursor has advanced past missing posts. Completion is recorded only after success;
+  interrupted passes safely replay already known posts without downloading their media
+  again. Existing votes and publication timestamps survive, including when an earlier
+  original is discovered after a repost. Historical import and media repair never send
+  acceptance replies or award XP. The importer runs in the background independently of
+  HTTP requests. Current-month community activity refreshes every five minutes.
+- A newly accepted live work receives one **«Работа принята.»** reply with **«Оценить работу»**.
+  Its `https://t.me/<bot>?start=cw_<chat hash>_<work id>` link opens that exact work after
+  authentication. The Mini App retains `/hall#/curator/<payload>` through Telegram launch
+  parameters. Old raw-entry hashes remain accepted for the configured chat; new links use
+  the normalized Hall store identity. Self-rated, already rated and unavailable targets
+  show an explicit button to the remaining queue. Confirming a rating renders the next
+  painting from that same POST response. Receipt intent and delivery claims persist;
+  ambiguous deliveries are never automatically resent.
 
-`CURATOR_CABINET_NOTICE=2026-12-01` opts into the one-time curator invitation for the
-updated cabinet. It freezes the current roster (including manual grants), sends a signed
-Mini App button plus the bot deep link, and records each outcome in `curator_notices`
-inside the curator database. Restarts do not resend successful or uncertain deliveries.
-Permissions are rechecked on every queue read and confirmation; previous votes survive
-later changes to the top 15. Self-rating is prohibited.
+A confirmed suggestion is 0 (no medal), 4 (bronze), 6 (silver), or 8 (gold). Five votes
+publish the result; later votes recalculate it. From ten votes, one uniquely lowest
+outlier is omitted. Community reactions and comments add at most two points:
+`min(2, engagement / (5 + 2 * average))`. Medal thresholds are 4/6/8. This independent
+formula is inspired by [Putty & Paint](https://www.puttyandpaint.com/info/scores-and-ranks),
+which does not publish its formula. Profiles average published painting scores and show
+ranks at 4/6/8 separately from contest results. The gallery defaults to the current UTC
+month of the original post, with earlier months selectable.
 
-- The bot's private cabinet and `/hall` show **Оценка Куратора (X)** with that voter's
-  remaining count. `/curator` or `/куратор` also opens it. The Mini App at `/hall#/curator`
-  verifies Telegram initData. Select a medal and confirm: that response supplies the next
-  work, without an extra HTTP request. Confirmations are immutable and idempotent across
-  tabs, retries, concurrent curators, and restarts.
-- Only original image posts with the exact `#япокрасил` tag enter the queue. An album is
-  one work; its caption can be on any photo. Forwarded posts, other tags and byte-identical
-  reposts by the same author do not create a second entry. Image documents are supported.
-  Live ingestion is independent of XP/rewards; background sync recovers missed posts.
-- A newly accepted live `#япокрасил` work receives one Bot API reply, **«Работа принята.»**,
-  with **«Оценить работу»**. An album receives one reply to its first message. The group
-  button uses `https://t.me/<bot>?start=cw_<chat hash>_<work id>`; after opening the bot,
-  its private Mini App button retains the target in `/hall#/curator/<payload>` through
-  Telegram authentication. The first signed queue request selects that work directly,
-  regardless of queue order, and checks its chat, eligibility and current voting access.
-  Telegram adds launch parameters inside the fragment, for example
-  `#/curator/<payload>?tgWebAppData=...&tgWebAppVersion=...`. Hall separates that
-  query from the route before decoding it; otherwise the launch data becomes part
-  of the work token and causes «Ссылка на работу недействительна». Authentication
-  still uses the SDK's unchanged `Telegram.WebApp.initData`. Existing receipt buttons
-  work with this routing fix without resending receipts or changing their targets.
-  The chat hash uses the Hall store's identity (NFKC, trimmed, lower case), so different
-  spellings of the same store do not invalidate new links. Old raw-entry hashes remain
-  accepted for that configured entry; `/start` upgrades them to the Hall identity before
-  opening the Mini App. This does not equate usernames, titles and numeric chat IDs:
-  those still identify distinct stores unless they already share the Hall key.
-  Authors see their work with a self-rating explanation; previously rated and unavailable
-  works show their status and a button to the ordinary queue. Confirmation clears the
-  target and renders the next work from the same POST response, without another GET.
-  Historical import, synchronization, reaction updates and media repair send no receipts.
-  Live intent and delivery claims persist in SQLite `meta`, including when an importer
-  saves concurrently. Claims precede delivery: a crash or ambiguous Bot API error leaves
-  an uncertain delivery that is never resent automatically. The saved work is retained.
-- The rating queue includes posts from **23 November 2026, 00:00 in `APP_TIMEZONE`**
-  (the start of the previous calendar week when this backfill was requested). This fixed
-  boundary survives restarts and never rolls forward. A one-time, transactional bulk
-  update promotes already-imported works in that period without clearing votes or
-  publication. The background importer also re-scans from that boundary even if its
-  normal cursor is newer, and marks the backfill complete only after a successful pass.
-  Initial launch timestamps remain intact for audit; older eligible works stay eligible.
-  Earlier historical posts remain in the artist's Hall profile, including artists who
-  never entered a contest. An interrupted import retries without acknowledging completion.
-- A confirmed suggestion is 0 (no medal), 4 (bronze), 6 (silver), or 8 (gold). Five
-  independent votes publish a result; later votes recalculate it. From ten votes,
-  one uniquely lowest outlier is omitted. Reactions and comments add at most two points,
-  one medal level: `min(2, engagement / (5 + 2 * curator_average))`. This is our published
-  formula; P&P does not disclose theirs. Medal thresholds are 4/6/8. Community activity
-  refreshes every five minutes for the current month's posts.
-- The public page defaults to the current UTC calendar month by the original post date;
-  a month selector keeps past editions accessible. Artist profiles show all imported
-  paintings and a separate average painting score, with ranks at 4/6/8. Authors can hide
-  their scores using the signed settings controls in the curator page, even if they do
-  not have rating permission. Votes by individual curators are never public.
+Authors cannot hide results. Legacy `hidden=1` preferences are ignored; the old signed
+preferences API rejects `hidden=true` and accepts `false` as a write-free compatibility
+operation. Individual votes and voter identities remain private; the voting screen does
+not disclose other participants' scores before confirmation.
 
-Role grants and revocations live in the existing custom-badge store managed by `stats.py`.
-`curator.py` stores works, votes, preferences and the import cursor in
-`DATA_DIR/hall_of_fame/<chat key>/curator.sqlite3`; photos live under `media/curator/`.
-Every blocking database/image/response unit runs in a worker thread. Queue reads and
-gallery reads perform zero store writes once initialized. `/backup` includes a consistent
-SQLite snapshot. `/hall импорт` restores missing curator photos from their original posts.
-Run `python -m unittest tests.test_curator tests.test_hall_web tests.test_hall_command -q`
-for curator regressions and Mini App JavaScript syntax validation.
+Internal storage paths remain `DATA_DIR/hall_of_fame/<chat key>/curator.sqlite3` and
+`media/curator/`; `/backup` includes a consistent SQLite snapshot. `storage.py` continues
+to select the same persistent data root. Database, JSON, image and complete response
+assembly operations run in `asyncio.to_thread`, with `Server-Timing` preserved and no
+store writes on normal initialized reads. `/hall импорт` can repair missing photos.
+
+Run the focused regression modules (the repository has no separate pytest configuration):
+
+```sh
+python -m unittest tests.test_curator tests.test_hall_web tests.test_hall_command tests.test_hall_of_fame tests.test_curator_notices tests.test_stats_gamification tests.test_cabinet -q
+python -m pytest tests/test_curator.py tests/test_hall_web.py tests/test_hall_command.py tests/test_hall_of_fame.py tests/test_curator_notices.py tests/test_stats_gamification.py tests/test_cabinet.py -q
+```
+
+Deployment: restart the bot/importer and web processes with this code and their existing
+shared persistent `DATA_DIR`. The background importer applies the migration and restores
+older history automatically; do not manually edit or clear production databases. No
+external service or account changes are required.
 
 ### Keeping the history — votes, entrants and photos are never lost
 
@@ -1533,7 +1517,7 @@ and the photos — is kept for good. Four layers:
   startup log says so, and so do an administrator's `/vote` panel, `/hall` and `/backup`.
 - **A copy off the server.** `/backup` (DM; real chat administrators and the owner, not
   delegates — it holds every ballot, the vote-statistics screen's gate for the same reason)
-  sends a zip of every JSON record (plus the curator database) under `voting/`, `arena/`, `nominations/` and
+  sends a zip of every JSON record (plus the work-rating SQLite database) under `voting/`, `arena/`, `nominations/` and
   `hall_of_fame/` (`backup.py`). With `BACKUP_CHAT_ID` set, one is posted there after every
   closed vote too, once the Hall of Fame has recorded it. The photos stay out — they would
   pass Telegram's 50 MB upload limit within months, and they are in the chat. The zip's
