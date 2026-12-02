@@ -235,6 +235,15 @@ def artists_payload(hall: hall_of_fame.Hall, base: str, entry: str = '') -> dict
             "painters": [dict(a, curator=a['key'] in curator_keys) for a in curator.painters(entry, base) if a['key'] not in hall.by_key]}
 
 
+def _portfolio_artist(author: dict, painted: list, is_curator: bool) -> dict:
+    """An artist with no contest entries, in the shape of a contest artist's page: every
+    contest figure is zero, so one page draws both."""
+    return dict(author, rank=None, curator=is_curator, points=0, works=0, wins=0, podiums=0,
+                gold=0, silver=0, bronze=0, votes=0, badges=[],
+                score=dict(points=0, medals=[], contests=0, participation=0),
+                entries=[], painted=painted, curator_score=curator.artist_score(painted))
+
+
 def artist_payload(hall: hall_of_fame.Hall, base: str, key: str, link_base: str | None,
                    entry: str = '') -> dict | None:
     artist = hall.by_key.get(key)
@@ -243,11 +252,7 @@ def artist_payload(hall: hall_of_fame.Hall, base: str, key: str, link_base: str 
         if not portfolio['works']:
             return None
         newest = portfolio['works'][0]['author']
-        return {'artist': dict(newest, rank=None, curator=curator.is_curator(entry, int(key), hall), points=0, works=0, wins=0,
-                               podiums=0, gold=0, silver=0, bronze=0, votes=0, badges=[],
-                               score=dict(points=0, medals=[], contests=0, participation=0),
-                               entries=[], painted=portfolio['works'],
-                               curator_score=curator.artist_score(portfolio['works']))}
+        return {'artist': _portfolio_artist(newest, portfolio['works'], curator.is_curator(entry, int(key), hall))}
     rank = hall.artists.index(artist) + 1
     entry = artist.entries[0][0].entry
     payload = _artist_summary(base, artist, rank, stats.curator_ids(entry, hall))
@@ -263,6 +268,19 @@ def artist_payload(hall: hall_of_fame.Hall, base: str, key: str, link_base: str 
     payload['painted'] = painted
     payload['curator_score'] = curator.artist_score(painted)
     return {"artist": payload}
+
+
+def owner_payload(hall: hall_of_fame.Hall, base: str, user: dict, link_base: str | None,
+                  entry: str) -> dict:
+    """«Мой профиль»: exactly the artist page anybody sees at #/artist/<id>, for the signed-in
+    user -- and, before their first work or contest, the same page with nothing in it yet."""
+    data = artist_payload(hall, base, str(user['id']), link_base, entry)
+    if data is None:
+        name = ' '.join(str(user.get(k) or '') for k in ('first_name', 'last_name')).strip() or 'Мой профиль'
+        author = _author(base, user['id'], name, user.get('username'))
+        author['avatar'] = None   # /avatar serves only somebody with a work in the hall
+        data = {'artist': _portfolio_artist(author, [], False)}
+    return data
 
 
 # ----------------------------------------------------------------------------- handlers
@@ -433,7 +451,7 @@ PAGE_HTML = r"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
 <title>Доска почёта · __BRAND__</title>
-<script src="https://telegram.org/js/telegram-web-app.js" async></script>
+<script id="tgsdk" src="https://telegram.org/js/telegram-web-app.js" async></script>
 <style>
   /* v1's navy, pinned dark for v1's reason -- miniatures read against it -- plus the
      three medal colours, which are what a hall of fame is made of. */
@@ -456,7 +474,10 @@ PAGE_HTML = r"""<!doctype html>
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   [hidden] { display: none !important; }
+  /* clip, not hidden: hidden made <body> a scroll container that never scrolls, and every
+     position: sticky inside it -- the rating screen's medal bar -- never stuck. */
   html, body { overflow-x: hidden; }
+  @supports (overflow-x: clip) { html, body { overflow-x: clip; } }
   body {
     margin: 0; background: var(--bg); color: var(--fg);
     font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
@@ -467,7 +488,9 @@ PAGE_HTML = r"""<!doctype html>
   .wrap { max-width: 1120px; margin: 0 auto; padding: 0 16px; }
 
   /* ------------------------------------------------------------------ top bar */
-  .top { position: sticky; top: 0; z-index: 20; background: rgba(18,26,35,.94);
+  /* Scrolls away with the page, as it always has in practice (see overflow-x above): on a
+     phone its two rows would otherwise take the room the medal bar needs. */
+  .top { position: relative; z-index: 20; background: rgba(18,26,35,.94);
          border-bottom: 1px solid var(--line); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
   .topInner { display: flex; align-items: center; gap: 14px; height: 56px; }
   .brand { display: flex; align-items: center; gap: 9px; font-weight: 800; letter-spacing: .01em; white-space: nowrap; }
@@ -490,10 +513,15 @@ PAGE_HTML = r"""<!doctype html>
   .section { margin-top: 38px; }
   .sectionHead { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
   .more { color: var(--accent); font-weight: 600; font-size: 14px; white-space: nowrap; }
-  .portfolioGrid button, .portfolioGrid input { min-height: 44px; }
-  .portfolioGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
+  .ownerEdit { border-top: 1px solid var(--line); padding: 8px 10px; font-size: 13px; }
+  .ownerEdit summary { cursor: pointer; color: var(--accent); font-weight: 600; min-height: 28px; display: flex; align-items: center; }
+  .ownerEdit form { display: grid; gap: 8px; margin-top: 6px; }
+  .ownerEdit input { width: 100%; min-width: 0; min-height: 40px; padding: 8px 10px; border-radius: 10px;
+                     border: 1px solid var(--line); background: var(--bg); color: var(--fg); font: inherit; }
+  .ownerEdit .chips { margin-top: 0; gap: 6px; }
+  .ownerEdit button { min-height: 36px; }
+  .ownerEdit .error:empty { display: none; }
   .workTitle { margin: 10px 14px; overflow-wrap: anywhere; }
-  .ratingPanel input { width: 100%; min-width: 0; box-sizing: border-box; }
   .muted { color: var(--muted); }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
   .chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px;
@@ -688,39 +716,53 @@ PAGE_HTML = r"""<!doctype html>
   .lbInfo .cap { font-size: 13px; margin-top: 4px; max-height: 3.2em; overflow: auto; }
   .lbInfo .go { flex: none; padding: 8px 12px; border-radius: 10px; background: var(--card-hi); font-size: 13px; font-weight: 700; }
   .ratingPanel {background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px}
-  .reviewWork {max-width:860px;margin:18px auto 0;min-width:0}
-  .reviewIdentity {display:flex;align-items:center;gap:12px;margin-bottom:14px}
-  .reviewIdentity p {margin:4px 0 0}
-  .reviewAuthorDetails {min-width:0}
-  .reviewAuthorDetails h2 {overflow-wrap:anywhere}
-  .reviewHandle {display:inline-block;color:var(--accent);font-size:14px;overflow-wrap:anywhere}
-  .reviewWork .ratingCaption {margin:0 0 16px}
-  .reviewPost {display:inline-block;margin-top:14px}
-  .reviewPhotoHint {margin:8px 0 16px;font-size:14px}
-  .reviewRating {border-top:1px solid var(--line);padding-top:16px}
-  .reviewRating h3 {margin:0;font-size:17px}
-  .ratingChoices {display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:18px 0}
-  .ratingChoices button {min-height:68px;border-radius:12px;background:var(--bg);border:2px solid transparent;padding:10px}
+  .reviewHead {display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
+  .reviewHead h1 {margin:0}
+  .reviewHead .chip {margin:0}
+  .reviewHolder {scroll-margin-top:8px}
+  .reviewWork {max-width:860px;margin:12px auto 0;min-width:0;padding:12px}
+  .reviewIdentity {display:flex;align-items:center;gap:10px;margin-bottom:10px;min-width:0}
+  .reviewAuthorDetails {flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.25}
+  .reviewAuthorDetails > * {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .reviewAuthorDetails .muted {font-size:13px}
+  .reviewPost {flex:none;font-size:13px}
+  .reviewWork .workTitle {margin:0 0 8px;font-size:16px}
+  .reviewPhotoBox {position:relative}
+  .photoCount {position:absolute;right:8px;top:8px;padding:2px 8px;border-radius:999px;background:rgba(0,0,0,.6);
+               font-size:12px;font-weight:700;pointer-events:none}
+  .reviewPhotos {display:flex;width:100%;overflow:auto;scroll-snap-type:x mandatory;border-radius:12px;background:var(--bg);scrollbar-width:none}
+  .reviewPhotos::-webkit-scrollbar {display:none}
+  .reviewPhotos img {width:100%;flex:0 0 100%;object-fit:contain;max-height:min(58vh,640px);scroll-snap-align:start;cursor:zoom-in}
+  .ratingCaption {white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted);margin:8px 0 0;font-size:14px}
+  .ratingCaption.clamp {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer}
+  /* Pinned to the bottom of the screen while the work above it scrolls. */
+  .reviewRating {position:sticky;bottom:0;z-index:5;margin:10px -12px -12px;padding:8px 12px calc(10px + env(safe-area-inset-bottom));
+                 background:rgba(30,42,55,.96);border-top:1px solid var(--line);border-radius:0 0 16px 16px;
+                 backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+  .reviewRating > p {margin:0 0 8px}
+  .reviewCriteria {margin:4px 0 0;font-size:13px}
+  .ratingChoices {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:0 0 8px}
+  .ratingChoices button {min-height:52px;border-radius:12px;background:var(--bg);border:2px solid transparent;padding:4px 2px;
+                         display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;font-size:12px;line-height:1.2}
+  .ratingChoices button .e {font-size:20px;line-height:1}
   .ratingChoices button[aria-pressed=true] {border-color:var(--gold);background:var(--gold-soft)}
-  .confirmRating {width:100%;padding:14px;border:0;border-radius:12px;background:var(--accent);font-weight:700}
+  .confirmRating {width:100%;min-height:46px;padding:10px;border:0;border-radius:12px;background:var(--accent);font-weight:700}
   .confirmRating:disabled {opacity:.4;cursor:default}
-  .reviewPhotos {display:flex;width:100%;overflow:auto;scroll-snap-type:x mandatory;border-radius:12px;background:var(--bg)}
-  .reviewPhotos img {width:100%;flex:0 0 100%;object-fit:contain;max-height:60vh;scroll-snap-align:start;cursor:zoom-in}
-  .ratingCaption {white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted)}
-  @media(max-width:700px) {.reviewWork {padding:16px} .reviewPhotos img {max-height:48vh}}
+  .reviewRating .error:empty {display:none}
+  @media(max-width:640px) {.reviewPhotos img {max-height:46vh}}
 </style>
 </head>
 <body>
 <header class="top">
   <div class="wrap topInner">
-    <a class="brand" href="#/"><span class="cup">🏆</span> Доска почёта <small>__BRAND__</small></a>
+    <a class="brand" href="#/hall"><span class="cup">🏆</span> Доска почёта <small>__BRAND__</small></a>
     <nav class="nav" id="nav">
-      <a href="#/" data-r="">Зал славы</a>
+      <a href="#/profile" data-r="profile">Мой профиль</a>
+      <a href="#/hall" data-r="hall">Зал славы</a>
       <a href="#/contests" data-r="contests">Хронология</a>
       <a href="#/artists" data-r="artists">Художники</a>
       <a href="#/rated" data-r="rated">Оценки работ</a>
       <a href="#/curator" data-r="curator">Оценить работы</a>
-      <a href="#/profile" data-r="profile">Мой профиль</a>
       <a href="#/themes" data-r="themes">Тематические конкурсы</a>
     </nav>
   </div>
@@ -747,6 +789,31 @@ const BOT = "__BOT__";
 const app = document.getElementById("app");
 const responses = new Map();      // url -> parsed JSON: back and forth costs nothing
 const scrolls = new Map();        // route -> scrollY, restored when the route is shown again
+// ------------------------------------------------------------------- launch
+// Telegram hands a Mini App its signed launch data in the URL's #fragment ("#tgWebAppData=..."
+// or "#/profile?tgWebAppData=..."). Read here, at once, and kept for this tab: waiting for
+// telegram.org's script instead left the private screens loading forever wherever that
+// script is slow or blocked, and a fragment changed before it ran lost the data for good.
+const LAUNCH_DATA = (() => {
+  const hash = location.hash.replace(/^#/, "");
+  let data = "";
+  for (const source of [hash.slice(hash.indexOf("?") + 1), location.search.slice(1)]) {
+    data = data || new URLSearchParams(source).get("tgWebAppData") || "";
+  }
+  try {
+    if (data) sessionStorage.setItem("hall_init_data", data);
+    else data = sessionStorage.getItem("hall_init_data") || "";
+  } catch (e) { /* storage blocked: this load's fragment is all there is */ }
+  return data;
+})();
+function initData() {
+  const webApp = window.Telegram && window.Telegram.WebApp;
+  return (webApp && webApp.initData) || LAUNCH_DATA;
+}
+// Opened from the bot: the hall opens on the reader's own profile. A browser has nobody
+// signed in, so it opens on the hall itself.
+const IN_TELEGRAM = !!initData();
+const NEEDS_TELEGRAM = "Откройте доску почёта через кнопку в Telegram-боте.";
 // Telegram's script defines WebApp in any browser; only inside Telegram is the platform known.
 const tg = () => {
   const webApp = window.Telegram && window.Telegram.WebApp;
@@ -1069,20 +1136,33 @@ async function screenArtists() {
 async function screenArtist(key) {
   const {artist} = await load(`/artists/${encodeURIComponent(key)}`);
   document.title = `${artist.name} · ${BRAND}`;
-  const entries = artist.entries;
+  return [h("a", {class: "more", href: "#/artists"}, "← Художники"), ...artistPage(artist)];
+}
+
+// One artist page for both doors to it: #/artist/<key> and «Мой профиль». `ownerTools`,
+// given only on the owner's own page, adds an edit block under each portfolio card.
+function artistPage(artist, ownerTools) {
+  const entries = artist.entries || [], painted = artist.painted || [];
+  const rank = artist.rank ? `${artist.rank}-е место среди художников` : "Портфолио художника";
   return [
-    h("a", {class: "more", href: "#/artists"}, "← Художники"),
     h("div", {class: "profile", style: "margin-top:14px"},
       avatar(artist, "l"),
       h("div", {},
         h("div", {class: "n"}, artist.name),
         artist.telegram ? h("a", {class: "u", href: artist.telegram, target: "_blank", rel: "noopener"}, "@" + artist.username)
           : artist.username ? h("div", {class: "u"}, "@" + artist.username) : null,
-        h("div", {class: "muted", style: "margin-top:4px"}, artist.rank ? `${artist.rank}-е место среди художников` : 'Портфолио художника'))),
+        h("div", {class: "muted", style: "margin-top:4px"}, ownerTools ? `${rank} · это вы` : rank))),
     artist.curator_score ? h('p',{class:'chip'}, `🎨 ${artist.curator_score.rank} · ${artist.curator_score.score} / 10 · ${artist.curator_score.works} оценённых работ`) : null,
-    ...((artist.painted || []).length ? [section('Портфолио #япокрасил', '#/rated', 'Оценки работ',
+    painted.length || ownerTools ? section('Портфолио #япокрасил', '#/rated', 'Оценки работ',
       h('p',{class:'lead'},'Оценки и медали этого раздела не добавляют конкурсные очки.'),
-      h('div',{class:'grid'},artist.painted.map((w,i)=>paintedCard(w,artist.painted,i))))] : []),
+      ownerTools && painted.length ? h('p',{class:'hint'},'«Изменить» под работой: название и удаление меняют запись на сайте. Пост в Telegram и итоги конкурсов остаются.') : null,
+      painted.length
+        ? h('div',{class:'grid',style:'margin-top:14px'},painted.map((w,i)=>{
+            const card = paintedCard(w,painted,i);
+            if (ownerTools) card.append(ownerTools(w));
+            return card;
+          }))
+        : emptyState('Портфолио пока пусто. Опубликуйте оригинальную работу с изображениями и тегом #япокрасил в чате. После фоновой синхронизации она появится здесь.')) : null,
     h("div", {class: "tiles"},
       h("div", {class: "tile"}, h("b", {}, artist.points), h("span", {}, pointsLabel(artist.points).replace(/^\d+ /, "") + " в рейтинге")),
       h("div", {class: "tile"}, h("b", {}, `🥇 ${artist.gold}`), h("span", {}, "золото — 1 место")),
@@ -1090,11 +1170,11 @@ async function screenArtist(key) {
       h("div", {class: "tile"}, h("b", {}, `🥉 ${artist.bronze}`), h("span", {}, "бронза — 3 место")),
       h("div", {class: "tile"}, h("b", {}, artist.works), h("span", {}, "работ в конкурсах")),
       h("div", {class: "tile"}, h("b", {}, artist.votes), h("span", {}, "голосов всего"))),
-    section("Как набраны очки", null, null, scoreBreakdown(artist.score)),
+    artist.score && artist.score.contests ? section("Как набраны очки", null, null, scoreBreakdown(artist.score)) : null,
     artist.badges.length ? section("Значки и ачивки", null, null, badgePills(artist.badges)) : null,
-    section("Работы", null, null,
+    entries.length ? section("Работы", null, null,
       h("div", {class: "grid"}, entries.map((w, i) =>
-        workCard(w, `${w.contest_badge} ${w.contest_title}${w.contest_week ? " · " + weekLabel(w.contest_week) : ""}`, entries, i)))),
+        workCard(w, `${w.contest_badge} ${w.contest_title}${w.contest_week ? " · " + weekLabel(w.contest_week) : ""}`, entries, i)))) : null,
   ];
 }
 
@@ -1127,19 +1207,19 @@ function curatorRules() {
 }
 
 async function curatorRequest(path, body) {
-  if ((path.startsWith('queue') || path==='profile' || path==='preferences') && document.readyState!=='complete' && !window.Telegram) {
-    await new Promise(resolve=>window.addEventListener('load',resolve,{once:true}));
-  }
-  const initData = (window.Telegram && window.Telegram.WebApp.initData) || '';
+  // Only the gallery is public; everything else needs a signed Telegram user, and without
+  // one there is nothing to ask the server (and nothing to wait for).
+  const signed = initData();
+  if (!signed && !path.startsWith('gallery')) throw new Error(NEEDS_TELEGRAM);
   const response = await fetch(PREFIX+'/api/curator/'+path, {
-    method:body ? 'POST':'GET', headers:{'Content-Type':'application/json','X-Telegram-Init-Data':initData},
-    body:body ? JSON.stringify({...body,init_data:initData}):undefined, cache:'no-store'}).catch(()=>{
+    method:body ? 'POST':'GET', headers:{'Content-Type':'application/json','X-Telegram-Init-Data':signed},
+    body:body ? JSON.stringify({...body,init_data:signed}):undefined, cache:'no-store'}).catch(()=>{
       throw new Error('Нет соединения с сервером. Повторите попытку.');
     });
   let data;
   try { data = await response.json(); }
   catch(e) { throw new Error('Не удалось получить данные. Повторите попытку.'); }
-  if (!response.ok) throw new Error(response.status===401 ? 'Откройте доску почёта через кнопку в Telegram-боте.' : (data.error || 'Не удалось загрузить данные.'));
+  if (!response.ok) throw new Error(response.status===401 ? NEEDS_TELEGRAM : (data.error || 'Не удалось загрузить данные.'));
   return data;
 }
 
@@ -1167,54 +1247,50 @@ async function screenProfile() {
   document.title = `Мой профиль · ${BRAND}`;
   const holder=h('div',{'aria-live':'polite'});
   let busy=false;
+  // The edit block under one of the owner's portfolio cards; folded until asked for.
+  const ownerTools = data => work => {
+    const input=h('input',{type:'text',value:work.title || '',maxlength:data.title_max_length,
+      'aria-label':'Название работы',placeholder:'Без названия'});
+    const error=h('p',{class:'error',role:'alert'});
+    const save=h('button',{class:'chip',type:'submit'},'Сохранить');
+    const remove=h('button',{class:'chip',type:'button',onclick:()=>mutate('delete')},'Удалить работу');
+    async function mutate(action) {
+      if (busy) return;
+      if (action==='delete' && !window.confirm('Удалить работу с сайта? Пост в Telegram останется. Восстановить запись синхронизацией нельзя.')) return;
+      busy=true; error.textContent='';
+      holder.querySelectorAll('button,input').forEach(el=>el.disabled=true);
+      save.textContent=action==='rename' ? 'Сохранение…' : 'Сохранить';
+      remove.textContent=action==='delete' ? 'Удаление…' : 'Удалить работу';
+      try {
+        const next=await curatorRequest('profile',{action,work_id:work.id,title:input.value});
+        responses.clear(); draw(next);
+      } catch(e) { error.textContent=e.message; }
+      finally {
+        busy=false; holder.querySelectorAll('button,input').forEach(el=>el.disabled=false);
+        save.textContent='Сохранить';remove.textContent='Удалить работу';
+      }
+    }
+    return h('details',{class:'ownerEdit'},h('summary',{},'✏️ Изменить'),
+      h('form',{onsubmit:e=>{e.preventDefault();mutate('rename');}},input,h('div',{class:'chips'},save,remove),error));
+  };
   function draw(data) {
-    const artist=data.artist, works=artist.painted || [], entries=artist.entries || [];
-    holder.replaceChildren(...[
-      h('div',{class:'profile'},avatar(artist,'l'),h('h2',{},artist.name)),
-      h('p',{class:'lead'},'Название и удаление меняют запись на сайте. Пост в Telegram и результаты завершённых конкурсов сохраняются.'),
-      artist.curator_score ? h('p',{class:'chip'},`${artist.curator_score.rank} · ${artist.curator_score.score} / 10`) : null,
-      works.length ? h('div',{class:'portfolioGrid',style:'margin-top:18px'},works.map((work,index)=>{
-        const input=h('input',{class:'search',type:'text',value:work.title || '',maxlength:data.title_max_length,
-          'aria-label':'Название работы',placeholder:'Без названия'});
-        const error=h('p',{class:'error',role:'alert'});
-        const save=h('button',{class:'chip',type:'submit'},'Сохранить название');
-        const remove=h('button',{class:'chip',type:'button',onclick:()=>mutate('delete')},'Удалить работу');
-        async function mutate(action) {
-          if (busy) return;
-          if (action==='delete' && !window.confirm('Удалить работу с сайта? Пост в Telegram останется. Восстановить запись синхронизацией нельзя.')) return;
-          busy=true; error.textContent='';
-          holder.querySelectorAll('button,input').forEach(el=>el.disabled=true);
-          save.textContent=action==='rename' ? 'Сохранение…' : 'Сохранить название';
-          remove.textContent=action==='delete' ? 'Удаление…' : 'Удалить работу';
-          try {
-            const next=await curatorRequest('profile',{action,work_id:work.id,title:input.value});
-            responses.clear(); draw(next);
-          } catch(e) { error.textContent=e.message; }
-          finally {
-            busy=false; holder.querySelectorAll('button,input').forEach(el=>el.disabled=false);
-            save.textContent='Сохранить название';remove.textContent='Удалить работу';
-          }
-        }
-        return h('div',{},paintedCard(work,works,index),h('form',{class:'ratingPanel',onsubmit:e=>{
-          e.preventDefault();mutate('rename');
-        }},input,h('div',{class:'chips'},save,remove),error));
-      })) : emptyState('Портфолио пока пусто. Опубликуйте оригинальную работу с изображениями и тегом #япокрасил в чате. После фоновой синхронизации она появится здесь.'),
-      entries.length ? section('Работы в завершённых конкурсах',`#/artist/${artist.key}`,'Публичный профиль',
-        h('div',{class:'grid'},entries.map((w,i)=>workCard(w,w.contest_title,entries,i)))) : null].filter(Boolean));
+    holder.replaceChildren(...artistPage(data.artist, ownerTools(data)).filter(Boolean));
   }
   async function reload() {
     holder.replaceChildren(h('p',{class:'muted'},'Загрузка профиля…'));
     try { draw(await curatorRequest('profile')); }
-    catch(e) { holder.replaceChildren(emptyState(e.message),h('button',{class:'chip',onclick:reload},'Повторить'),
+    catch(e) { holder.replaceChildren(emptyState(e.message),
+      ...(initData() ? [h('button',{class:'chip',onclick:reload},'Повторить')] : []),
       ...(BOT ? [h('a',{class:'chip',href:`https://t.me/${BOT}?start=hall`},'Открыть Telegram-бота')] : [])); }
   }
   await reload();
-  return [h('h1',{},'Мой профиль'),holder];
+  return [holder];
 }
 
 async function screenCurator(target) {
   document.title = `Оценить работы · ${BRAND}`;
-  const holder = h('div',{'aria-live':'polite'});
+  const holder = h('div',{class:'reviewHolder','aria-live':'polite'});
+  const pending = h('span',{class:'chip reviewPending',hidden:true});
   function clearTarget() {
     target=null;
     history.replaceState(history.state,'',location.pathname+location.search+'#/curator');
@@ -1228,54 +1304,69 @@ async function screenCurator(target) {
     catch(e) { holder.replaceChildren(emptyState(e.message),others()); }
   }},'К остальным работам');
   function draw(data) {
+    pending.hidden = !data.work;
+    pending.textContent = data.pending===null ? 'Работа по ссылке' : `Ожидают оценки: ${data.pending}`;
     if (!data.work) {
       holder.replaceChildren(emptyState(data.target_state==='unavailable' ? 'Работа не найдена или недоступна для оценки.' : 'Спасибо за оценку. Больше работ на оценку нет.'),...(data.target_state ? [others()] : []));
       return;
     }
     const work=data.work;
     let selected=null, confirming=false;
+    // The medals and the confirm button stay pinned to the bottom of the screen while the
+    // photos scroll under them: with a long queue nobody should scroll to vote.
     const choices=h('div',{class:'ratingChoices',role:'group','aria-label':'Выберите медаль'});
-    const preview=h('p',{class:'muted'},'Выберите уровень медали, затем подтвердите оценку.');
     const error=h('p',{class:'error',role:'alert'});
     const confirm=h('button',{class:'confirmRating',disabled:true,onclick:async()=>{
       if (confirming || selected===null) return;
-      confirming=true; confirm.disabled=true; error.textContent='';
+      confirming=true; confirm.disabled=true; error.textContent=''; confirm.textContent='Сохранение…';
       choices.querySelectorAll('button').forEach(b=>b.disabled=true);
       try {
         const next=await curatorRequest('queue',{work_id:work.id,level:selected});
         clearTarget(); responses.clear(); draw(next); holder.scrollIntoView({block:'start'});
-      } catch(e) { error.textContent=e.message; confirm.disabled=false; choices.querySelectorAll('button').forEach(b=>b.disabled=false); }
+      } catch(e) {
+        error.textContent=e.message; confirm.disabled=false; confirm.textContent=`Подтвердить: ${selectedLabel}`;
+        choices.querySelectorAll('button').forEach(b=>b.disabled=false);
+      }
       finally { confirming=false; }
-    }},'Подтвердить оценку');
-    for (const [level,label] of [[0,'🎨 Без медали'],[4,'🥉 Бронза'],[6,'🥈 Серебро'],[8,'🥇 Золото']]) {
-      const button=h('button',{'aria-pressed':'false',onclick:()=>{
-        selected=level; choices.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
-        preview.textContent=`Ваша оценка: ${label}. После подтверждения откроется следующая работа.`;confirm.disabled=false;
-      }},label);choices.append(button);
+    }},'Выберите медаль');
+    let selectedLabel='';
+    for (const [level,emoji,name] of [[0,'🎨','Без медали'],[4,'🥉','Бронза'],[6,'🥈','Серебро'],[8,'🥇','Золото']]) {
+      const button=h('button',{type:'button','aria-pressed':'false','data-level':level,onclick:()=>{
+        selected=level; selectedLabel=`${emoji} ${name}`;
+        choices.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
+        confirm.textContent=`Подтвердить: ${selectedLabel}`; confirm.disabled=false;
+      }},h('span',{class:'e','aria-hidden':'true'},emoji),h('span',{},name));
+      choices.append(button);
     }
-    holder.replaceChildren(h('p',{class:'chip'},data.pending===null ? 'Работа по ссылке' : `Ожидают оценки: ${data.pending}`),
+    const count=h('span',{class:'photoCount'},work.photos.length>1 ? `1 / ${work.photos.length}` : '');
+    const photos=h('div',{class:'reviewPhotos'},work.photos.map(url=>h('img',{src:url,alt:work.author.name,onclick:()=>openLightbox([work],0)})));
+    photos.addEventListener('scroll',()=>{
+      const page=Math.round(photos.scrollLeft/(photos.clientWidth || 1))+1;
+      count.textContent=`${Math.min(page,work.photos.length)} / ${work.photos.length}`;
+    },{passive:true});
+    const caption=work.text ? h('p',{class:'ratingCaption clamp',title:'Показать текст целиком',onclick:()=>caption.classList.toggle('clamp')},work.text) : null;
+    const handle=work.author.username ? '@'+work.author.username : '';
+    holder.replaceChildren(
       h('article',{class:'ratingPanel reviewWork'},
         h('header',{class:'reviewIdentity'},
           h('a',{href:work.author.telegram || `#/artist/${work.author.key}`,
             target:work.author.telegram ? '_blank' : null,rel:work.author.telegram ? 'noopener' : null,
-            'aria-label':`Профиль ${work.author.name}`},avatar(work.author,'m')),
-          h('div',{class:'reviewAuthorDetails'},h('h2',{},work.author.name),
-            work.author.username ? h(work.author.telegram ? 'a' : 'span',{
-              class:'reviewHandle',href:work.author.telegram,target:work.author.telegram ? '_blank' : null,
-              rel:work.author.telegram ? 'noopener' : null},'@'+work.author.username) : null,
-            h('p',{class:'muted'},dayLabel(work.posted_at)))),
+            'aria-label':`Профиль ${work.author.name}`},avatar(work.author,'s')),
+          h('div',{class:'reviewAuthorDetails'},h('b',{},work.author.name),
+            h('span',{class:'muted'},[handle,dayLabel(work.posted_at)].filter(Boolean).join(' · '))),
+          work.post_url ? h('a',{class:'more reviewPost',href:work.post_url,target:'_blank',rel:'noopener'},'Пост ↗') : null),
         work.title ? h('h3',{class:'workTitle'},work.title) : null,
-        work.text ? h('p',{class:'ratingCaption'},work.text) : null,
-        h('div',{class:'reviewPhotos'},work.photos.map(url=>h('img',{src:url,alt:work.author.name,onclick:()=>openLightbox([work],0)}))),
-        work.post_url ? h('a',{class:'more reviewPost',href:work.post_url,target:'_blank',rel:'noopener'},'Пост в чате') : null,
-        h('p',{class:'muted reviewPhotoHint'},`${work.photos.length} фото · ${work.photos.length>1 ? 'листайте по горизонтали · ' : ''}нажмите для увеличения`),
+        h('div',{class:'reviewPhotoBox'},photos,work.photos.length>1 ? count : null),
+        caption,
         data.target_state==='self' || data.target_state==='rated'
           ? h('section',{class:'reviewRating'},h('p',{},data.target_state==='self' ? 'Это ваша работа. Свою работу оценивать нельзя.' : 'Вы уже оценили эту работу. Оценка сохранена.'),others())
-          : h('section',{class:'reviewRating'},h('h3',{},'Медаль за работу'),choices,preview,confirm,error)));
+          : h('section',{class:'reviewRating'},
+              choices,confirm,error)));
   }
   try { draw(await curatorRequest('queue'+(target ? '?target='+encodeURIComponent(target) : ''))); }
   catch(e) { holder.replaceChildren(emptyState(e.message),...(target ? [others()] : [])); }
-  return [h('h1',{},'Оценить работы'),h('p',{class:'lead'},'Мастерство · подача · творческая идея · общее впечатление'),holder,curatorRules()];
+  return [h('div',{class:'reviewHead'},h('h1',{},'Оценить работы'),pending),
+    h('p',{class:'muted reviewCriteria'},'Мастерство · подача · идея · впечатление'),holder,curatorRules()];
 }
 
 async function screenThemes() {
@@ -1319,10 +1410,11 @@ function routePath() {
 }
 
 const ROUTES = [
+  [/^$/, IN_TELEGRAM ? () => screenProfile() : screenHome, IN_TELEGRAM ? "profile" : "hall"],
   [/^profile$/, () => screenProfile(), "profile"],
+  [/^hall$/, screenHome, "hall"],
   [/^rated$/, screenRated, "rated"],
   [/^curator(?:\/([^/]+))?$/, screenCurator, "curator"],
-  [/^$/, screenHome, ""],
   [/^contests$/, screenContests, "contests"],
   [/^contest\/([A-Za-z0-9_.-]+)$/, screenContest, "contests"],
   [/^artists$/, screenArtists, "artists"],
@@ -1331,6 +1423,8 @@ const ROUTES = [
 ];
 let current = null;
 const visited = [];   // the screens this visit has been through, for Telegram's back button
+// The screen the app opens on, where Telegram's back button closes rather than goes back.
+const isLanding = (path) => !path || (IN_TELEGRAM && path === "profile");
 
 async function route() {
   const path = routePath();
@@ -1338,14 +1432,14 @@ async function route() {
   else if (visited[visited.length - 1] !== path) visited.push(path);
   if (current !== null) scrolls.set(current, window.scrollY);
   current = path;
-  const match = ROUTES.map(([re, fn, nav]) => [re.exec(path), fn, nav]).find(([m]) => m) || [[""], screenHome, ""];
+  const match = ROUTES.map(([re, fn, nav]) => [re.exec(path), fn, nav]).find(([m]) => m) || [[""], ROUTES[0][1], ROUTES[0][2]];
   const [m, fn, nav] = match;
   for (const link of document.querySelectorAll("#nav a")) {
     link.classList.toggle("on", link.dataset.r === nav);
     if (link.dataset.r === nav) link.scrollIntoView({block:"nearest",inline:"nearest"});
   }
   const telegram = tg();
-  if (telegram && telegram.BackButton) path ? telegram.BackButton.show() : telegram.BackButton.hide();
+  if (telegram && telegram.BackButton) isLanding(path) ? telegram.BackButton.hide() : telegram.BackButton.show();
   if (nav === "profile") app.replaceChildren(h("p", {class:"muted",role:"status"}, "Загрузка профиля…"));
   try {
     const nodes = await fn(...m.slice(1));
@@ -1384,7 +1478,7 @@ function closeLightbox(fromHistory) {
   strip.replaceChildren();
   if (!fromHistory) history.back();
   const telegram = tg();
-  if (telegram && telegram.BackButton && !routePath()) telegram.BackButton.hide();
+  if (telegram && telegram.BackButton && isLanding(routePath())) telegram.BackButton.hide();
 }
 
 function showWork(index) {
@@ -1440,7 +1534,9 @@ window.addEventListener("popstate", () => {
 window.addEventListener("hashchange", () => { if (lbOpen) closeLightbox(true); route(); });
 
 // ------------------------------------------------------------------- boot
-window.addEventListener("load", () => {
+// As soon as Telegram's script is in -- not on window "load", which also waits for every
+// picture on the page. The page never waits for it: everything but these calls works without.
+function bootTelegram() {
   const telegram = tg();
   if (!telegram) return;
   try {
@@ -1451,9 +1547,11 @@ window.addEventListener("load", () => {
     if (telegram.BackButton) telegram.BackButton.onClick(() => {
       if (lbOpen || visited.length > 1) history.back(); else location.hash = "#/";
     });
-    if (routePath() && telegram.BackButton) telegram.BackButton.show();
+    if (!isLanding(routePath()) && telegram.BackButton) telegram.BackButton.show();
   } catch (e) { /* an old client without these is still a browser */ }
-});
+}
+if (window.Telegram && window.Telegram.WebApp) bootTelegram();
+else document.getElementById("tgsdk").addEventListener("load", bootTelegram);
 if (BOT) {
     document.getElementById("footer").replaceChildren(
       `Доска почёта ${BRAND}. Голосование и конкурсы — в боте `,

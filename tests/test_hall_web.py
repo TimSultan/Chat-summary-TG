@@ -5,6 +5,7 @@ thread; pictures and avatars are served only for what is actually in the hall.
 """
 
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -426,10 +427,21 @@ for (const [hash,path] of [
             self.skipTest('node is not available')
         source=hall_web.PAGE_HTML.split('async function curatorRequest(',1)[1].split('\nasync function screenRated()',1)[0]
         script=r'''const assert=require('node:assert/strict');
-const document={readyState:'complete'},window={Telegram:{WebApp:{initData:'signed'}}},PREFIX='/hall';
-let fetch;
+const PREFIX='/hall',NEEDS_TELEGRAM='Откройте доску почёта через кнопку в Telegram-боте.';
+let fetch,signed='signed';
+const initData=()=>signed;
 '''+ '\nasync function curatorRequest('+source+r'''
 (async()=>{
+  // A browser has no signed user: the private screens answer at once, with no request
+  // and nothing to wait for (telegram.org's script may never arrive).
+  signed='';let calls=0;
+  fetch=async()=>{calls++;return {ok:true,json:async()=>({works:[]})};};
+  await assert.rejects(curatorRequest('profile'),/Откройте доску почёта через кнопку в Telegram-боте/);
+  await assert.rejects(curatorRequest('queue'),/Откройте доску почёта через кнопку в Telegram-боте/);
+  assert.equal(calls,0);
+  await curatorRequest('gallery?month=2026-12');
+  assert.equal(calls,1);
+  signed='signed';
   fetch=async()=>{throw Error('Failed to fetch');};
   await assert.rejects(curatorRequest('profile'),/Нет соединения с сервером/);
   fetch=async()=>({ok:false,status:500,json:async()=>{throw Error('Unexpected token');}});
@@ -454,7 +466,10 @@ class Element {
   querySelectorAll(tags) {return this.children.filter(x=>x instanceof Element).flatMap(x=>[...(tags.split(',').includes(x.tag)?[x]:[]),...x.querySelectorAll(tags)]);}
 }
 const h=(tag,attrs,...children)=>new Element(tag,attrs,children.filter(x=>x!==null && x!==false));
-const avatar=()=>null,emptyState=t=>h('p',{},t),paintedCard=w=>h('article',{},w.title),section=()=>null;
+// The public artist page, with the owner's tools under each portfolio card.
+let pages=[];
+const artistPage=(artist,tools)=>{pages.push([artist,tools]);return [h('section',{},artist.painted.map(w=>h('article',{},w.title,tools(w))))];};
+const emptyState=t=>h('p',{},t),initData=()=>'signed';
 const BRAND='Test',BOT='bot',document={},window={confirm:()=>true},responses=new Map();
 const data=title=>({title_max_length:60,artist:{name:'Author',painted:[{id:'100',title}],entries:[]}});
 let calls=[],results=[data('')];
@@ -462,7 +477,11 @@ const curatorRequest=async(path,body)=>{calls.push([path,body]);return await res
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 '''+'\nasync function screenProfile() {'+source+r'''
 (async()=>{
-  const nodes=await screenProfile(),root=h('main',{},nodes),holder=nodes[1];
+  const nodes=await screenProfile(),root=h('main',{},nodes),holder=nodes[0];
+  assert.equal(nodes.length,1);
+  assert.equal(pages.length,1);
+  assert.equal(typeof pages[0][1],'function');   // the owner's page carries the tools
+  assert.equal(root.querySelectorAll('details').length,1);
   assert(!holder.children.includes('null'));
   root.querySelectorAll('input')[0].value='<b>Title</b>';
   let resolve;
@@ -474,6 +493,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
   assert(root.querySelectorAll('button,input').every(x=>x.disabled));
   resolve(data('<b>Title</b>'));await flush();
   assert.equal(calls.length,2); // GET + one POST, with no refresh request
+  assert.equal(pages.length,2); // redrawn from the POST's own answer
   assert(!holder.children.includes('null'));
   assert(root.querySelectorAll('button,input').every(x=>!x.disabled));
   results=[Promise.resolve().then(()=>{throw Error('Save failed');})];
@@ -504,6 +524,7 @@ class Element {
   setAttribute(key,value) { this[key]=value; }
   querySelector(tag) { return this.querySelectorAll(tag)[0]; }
   querySelectorAll(tag) { return this.children.filter(x=>x instanceof Element).flatMap(x=>[...(x.tag===tag?[x]:[]),...x.querySelectorAll(tag)]); }
+  addEventListener() {}
   scrollIntoView() {}
 }
 const h=(tag,attrs,...children)=>new Element(tag,attrs,children);
@@ -518,9 +539,15 @@ const work=id=>({id,author:{name:'Artist',key:'100'},photos:['photo.jpg'],posted
   results=[{pending:null,work:work('target'),target_state:'ready'},{pending:1,work:work('next')}];
   let nodes=await screenCurator('cw_token');
   let root=h('main',{},nodes);
-  let button=root.querySelectorAll('button').find(x=>x.children.includes('🥇 Золото'));
-  button.onclick();
-  await root.querySelectorAll('button').find(x=>x.children.includes('Подтвердить оценку')).onclick();
+  // The medals and the confirm button share the one bar pinned to the screen's bottom.
+  const bar=root.querySelectorAll('section').find(x=>x.class==='reviewRating');
+  assert.equal(bar.querySelectorAll('button').filter(x=>x['data-level']!==undefined).length,4);
+  const confirm=bar.querySelectorAll('button').find(x=>x.class==='confirmRating');
+  assert(confirm.disabled);
+  bar.querySelectorAll('button').find(x=>x['data-level']===8).onclick();
+  assert.equal(confirm.textContent,'Подтвердить: 🥇 Золото');
+  assert(!confirm.disabled);
+  await confirm.onclick();
   assert.deepEqual(calls,[['queue?target=cw_token',undefined],['queue',{work_id:'target',level:8}]]);
   assert.equal(replaced,'/hall#/curator');
   assert.equal(current,'curator');
@@ -528,7 +555,7 @@ const work=id=>({id,author:{name:'Artist',key:'100'},photos:['photo.jpg'],posted
     calls=[];replaced='';
     results=[{pending:null,work:state==='unavailable'?null:work('target'),target_state:state}, {pending:0,work:null}];
     root=h('main',{},await screenCurator('cw_token'));
-    assert(!root.querySelectorAll('button').some(x=>x.children.includes('Подтвердить оценку')));
+    assert(!root.querySelectorAll('button').some(x=>x.class==='confirmRating'));
     await root.querySelectorAll('button').find(x=>x.children.includes('К остальным работам')).onclick();
     assert.deepEqual(calls,[['queue?target=cw_token',undefined],['queue',undefined]]);
     assert.equal(replaced,'/hall#/curator');
@@ -537,6 +564,60 @@ const work=id=>({id,author:{name:'Artist',key:'100'},photos:['photo.jpg'],posted
 '''
         result = subprocess.run([node, '-e', script],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_the_hall_opens_on_the_readers_profile_in_telegram_and_on_the_hall_in_a_browser(self):
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('node is not available')
+        launch = hall_web.PAGE_HTML.split('// ------------------------------------------------------------------- launch', 1)[1].split("// Telegram's script defines WebApp", 1)[0]
+        router = hall_web.PAGE_HTML.split('// ------------------------------------------------------------------- router', 1)[1].split('// ------------------------------------------------------------------- lightbox', 1)[0]
+        script = r"""
+const assert=require('node:assert/strict');
+const [hash, expected] = JSON.parse(process.argv[1]);
+const location={hash, search:''};
+// No telegram.org script at all: whatever it would know comes from the fragment.
+const window={scrollY:0,scrollTo(){}}, scrolls=new Map();
+let back='unset';
+const tg=()=>({BackButton:{show(){back='shown';},hide(){back='hidden';}}});
+const links=['profile','hall','contests'].map(r=>({dataset:{r},on:false,classList:{toggle(_,v){this.owner.on=v;}},scrollIntoView(){}}));
+links.forEach(l=>l.classList.owner=l);
+const document={querySelectorAll:()=>links};
+let shown=null;
+const app={replaceChildren(...nodes){shown=nodes.join('');}}, h=(tag,attrs,text)=>text;
+const screenProfile=()=>'profile-screen',screenHome=()=>'hall-screen',screenRated=()=>'',screenCurator=()=>'',
+  screenContests=()=>'',screenContest=()=>'',screenArtists=()=>'',screenArtist=()=>'',screenThemes=()=>'';
+""" + launch + router + r"""
+route().then(()=>{
+  assert.equal(shown, expected.screen);
+  assert.equal(links.find(l=>l.on).dataset.r, expected.nav);
+  assert.equal(back, 'hidden');               // the screen it opens on has nowhere to go back to
+  assert.equal(isLanding('profile'), expected.screen==='profile-screen');
+}).catch(e=>{console.error(e);process.exitCode=1;});
+"""
+        signed = 'query_id%3Dq%26user%3D%257B%2522id%2522%253A7%257D%26hash%3Dabc'
+        for hash, expected in [
+            (f'#tgWebAppData={signed}&tgWebAppVersion=8.0&tgWebAppPlatform=ios', {'screen': 'profile-screen', 'nav': 'profile'}),
+            ('', {'screen': 'hall-screen', 'nav': 'hall'}),
+            ('#/', {'screen': 'hall-screen', 'nav': 'hall'}),
+        ]:
+            with self.subTest(hash=hash[:20]):
+                result = subprocess.run([node, '-e', script, json.dumps([hash, expected])],
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_my_profile_is_the_first_tab_and_the_hall_keeps_its_own(self):
+        nav = re.search(r'<nav class="nav" id="nav">(.*?)</nav>', hall_web.PAGE_HTML, re.S).group(1)
+        self.assertEqual(re.findall(r'data-r="([a-z]*)"', nav)[:2], ['profile', 'hall'])
+        self.assertIn('href="#/hall"', nav)
+        self.assertIn('class="brand" href="#/hall"', hall_web.PAGE_HTML)
+
+    def test_the_medal_bar_can_stick(self):
+        """overflow-x: hidden on <body> made it a scroll container that never scrolls, so
+        nothing inside could ever stick -- the medal bar scrolled away with the photo."""
+        self.assertIn('@supports (overflow-x: clip) { html, body { overflow-x: clip; } }', hall_web.PAGE_HTML)
+        rule = re.search(r'\.reviewRating \{([^}]*)\}', hall_web.PAGE_HTML).group(1)
+        self.assertIn('position:sticky', rule)
+        self.assertIn('bottom:0', rule)
 
     def test_the_page_is_valid_javascript(self):
         node = shutil.which("node")

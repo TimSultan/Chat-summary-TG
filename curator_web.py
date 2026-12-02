@@ -82,11 +82,7 @@ def attach(app, entry, prefix, link_base):
             if body is not None:
                 curator.manage_work(entry, user['id'], str(body.get('work_id', '')),
                                     body.get('action'), body.get('title'))
-            data = hall_web.artist_payload(hall_of_fame.snapshot(entry), prefix, str(user['id']), link, entry)
-            if data is None:
-                name = ' '.join(str(user.get(k) or '') for k in ('first_name', 'last_name')).strip() or 'Мой профиль'
-                data = {'artist': dict(key=str(user['id']), name=name, username=user.get('username'),
-                                      avatar=None, painted=[], entries=[], badges=[], points=0)}
+            data = hall_web.owner_payload(hall_of_fame.snapshot(entry), prefix, user, link, entry)
             data['owner'] = True
             data['title_max_length'] = curator.stats.WORK_NAME_MAX_CHARS
             return data

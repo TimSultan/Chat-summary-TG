@@ -537,15 +537,19 @@ class CuratorApiTests(Store, AsyncTestCase):
             self.skipTest('node is not available')
         request_source = hall_web.PAGE_HTML.split('async function curatorRequest(', 1)[1].split('\nasync function screenRated()', 1)[0]
         router_source = hall_web.PAGE_HTML.split('// ------------------------------------------------------------------- router', 1)[1].split('// ------------------------------------------------------------------- lightbox', 1)[0]
+        launch_source = hall_web.PAGE_HTML.split('// ------------------------------------------------------------------- launch', 1)[1].split("// Telegram's script defines WebApp", 1)[0]
+        # No window.Telegram: the signed data must come from the launch fragment alone,
+        # as it does wherever telegram.org's script is slow or blocked.
         script = r'''
 const location=new URL(process.argv[1]);
 const fragment=location.hash.slice(1);
 location.hash += (/[=?]/.test(fragment)?'&':fragment?'?':'') + new URLSearchParams({tgWebAppData:process.argv[2],tgWebAppVersion:'8.0',tgWebAppPlatform:'android'});
-const window={Telegram:{WebApp:{initData:process.argv[2]}},scrollY:0,scrollTo(){}};
-const document={readyState:'complete',querySelectorAll:()=>[]};
-const PREFIX='/hall', scrolls=new Map(), tg=()=>window.Telegram.WebApp;
+const window={scrollY:0,scrollTo(){}};
+const document={readyState:'loading',querySelectorAll:()=>[]};
+const PREFIX='/hall', scrolls=new Map(), tg=()=>null;
 const app={replaceChildren(){}},h=()=>({});
-const screenRated=()=>[],screenHome=()=>[],screenContests=()=>[],screenContest=()=>[],screenArtists=()=>[],screenArtist=()=>[],screenThemes=()=>[];
+const screenRated=()=>[],screenHome=()=>[],screenContests=()=>[],screenContest=()=>[],screenArtists=()=>[],screenArtist=()=>[],screenThemes=()=>[],screenProfile=()=>[];
+''' + launch_source + r'''
 let request;
 const fetch=async(url,options)=>{request={url,...options};return {ok:true,json:async()=>[]};};
 async function screenCurator(target) {
@@ -898,6 +902,15 @@ route().then(()=>{
             self.assertEqual(data['artist']['key'],str(user))
             self.assertEqual(len(data['artist']['painted']),painted)
             self.assertEqual(len(data['artist']['entries']),contests)
+            # «Мой профиль» is the public artist page, field for field; an owner with
+            # nothing yet still gets every field that page draws.
+            public=await self.client.get(f'/hall/api/artists/{user}')
+            if public.status==200:
+                self.assertEqual(data['artist'],(await public.json())['artist'])
+            else:
+                self.assertEqual(user,999)
+            self.assertLessEqual({'rank','points','gold','silver','bronze','works','votes','badges',
+                                  'score','entries','painted','curator_score'},set(data['artist']))
 
     async def test_profile_mutations_check_owner_and_validate_title(self):
         path='/hall/api/curator/profile'

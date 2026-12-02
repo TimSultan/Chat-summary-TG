@@ -1303,10 +1303,12 @@ be created by hand once, pointing at `WEBAPP_PUBLIC_URL` + `/vote`).
 A website (`hall_of_fame.py`, `hall_web.py`, mounted at `/hall` on the voting server) for
 everything the contests have decided: every closed `/vote` contest — the weekly one and the
 thematic ones — with its whole field, places and votes; a page per artist with their avatar,
-every work they entered and every badge they won. Four screens, picked by the URL's
-`#fragment`:
+every work they entered and every badge they won. Screens are picked by the URL's
+`#fragment`. «Мой профиль» is the first tab, and the app opened from the bot (no fragment)
+lands on it; in a plain browser, where nobody is signed in, `/hall` lands on «Зал славы»
+(`#/hall`).
 
-- **Зал славы** — the latest winner large, with the podium beside it; the recent winners
+- **Зал славы** (`#/hall`) — the latest winner large, with the podium beside it; the recent winners
   as a gallery; the best artists, ranked by points (below); the thematic contests and how
   they work.
 - **Хронология** — every contest newest first, grouped by month, with its podium; one tap
@@ -1420,14 +1422,19 @@ mirror is off. Tests: `tests/test_site_mirror.py`.
 ### Work ratings and personal portfolios for `#япокрасил`
 
 **Оценить работы** (`/hall#/curator`) is available to every participant authenticated
-with verified Telegram initData. **Оценки работ** (`/hall#/rated`) shows published
+with verified Telegram initData. The four medals and the confirm button sit in one bar pinned
+to the bottom of the screen, so a long queue never needs scrolling to vote. The page reads
+initData from Telegram's launch fragment itself and never waits for telegram.org's script:
+where that script is slow or blocked, the private screens used to load forever. **Оценки работ** (`/hall#/rated`) shows published
 results. The retired role, automatic top-15 designation, system badge and invitation
 campaign are disabled. `CURATOR_VOTING_OPEN` and `CURATOR_CABINET_NOTICE` no longer
 restrict access or trigger messages. Existing SQLite votes, callback IDs, `/curator`,
 its old Russian alias, `start=curator`, and work links remain compatible.
 
 - **Мой профиль** (`/hall#/profile`) identifies its owner exclusively from signed initData,
-  including users without contest history. Outside Telegram it explains how to open the
+  including users without contest history. It is the same page as the public
+  `#/artist/<id>` (`hall_web.owner_payload` returns `artist_payload` unchanged), plus a
+  folded «Изменить» block under each owned painting. Outside Telegram it explains how to open the
   app through the bot. An empty portfolio explains how to submit an original image post.
   Each owned painting has a title field and a confirmed delete action. Titles use the
   cabinet's message-keyed names (`stats.set_work_name`), allow an empty name to reset,
