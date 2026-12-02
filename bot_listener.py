@@ -1360,9 +1360,8 @@ async def handle_badge_callback(
         return
 
     await api.answer_callback_query(callback_id)
-    if badge_id == stats.CURATOR_BADGE_ID and action in ('rename', 'del', 'delok'):
-        await api.send_message(flow['chat_id'],
-            '🎖 Куратор — системный значок с правом оценки работ. Его можно выдать или забрать у участника.',
+    if badge_id == stats.CURATOR_BADGE_ID:
+        await api.send_message(flow['chat_id'], 'Этот значок больше не используется.',
             reply_markup=_badge_menu_keyboard(flow_id), parse_mode=None)
         return
     if action == "menu":
@@ -7697,7 +7696,7 @@ async def handle_curator_command(api, cfg, message, entry, bot_username=None, lo
     chat = message.get('chat') or {}
     url = _hall_page_url(cfg)
     if not entry or not url:
-        await api.send_message(chat.get('id'), 'Кабинет куратора пока недоступен.')
+        await api.send_message(chat.get('id'), 'Оценивание работ пока недоступно.')
         return
     if target is not None:
         try:
@@ -7720,12 +7719,12 @@ async def handle_curator_command(api, cfg, message, entry, bot_username=None, lo
         return
     button = await asyncio.to_thread(curator.button, entry, (message.get('from') or {}).get('id'))
     if not button:
-        await api.send_message(chat['id'], 'Оценивать работы могут кураторы: топ-15 холла и участники со значком «Куратор».', reply_markup={
-            'inline_keyboard': [[{'text':'🎖 Медали кураторов', 'url':url+'#/rated'}]]})
+        await api.send_message(chat['id'], 'Откройте оценивание через Telegram.', reply_markup={
+            'inline_keyboard': [[{'text':'🎖 Оценки работ', 'url':url+'#/rated'}]]})
         return
     await api.send_message(chat['id'], '🎖 Выбери медаль и подтверди оценку — следующая работа откроется сразу.',
         reply_markup={'inline_keyboard': [[{'text':button['text'],'web_app':{'url':url+'#/curator'}}],
-                                        [{'text':'Медали кураторов','url':url+'#/rated'}]]})
+                                        [{'text':'Оценки работ','url':url+'#/rated'}]]})
 
 
 def _hall_page_url(cfg) -> str | None:
@@ -8060,7 +8059,8 @@ async def handle_hall_command(
         warning = storage.persistence_warning()
         if warning:
             text = f"{warning}\n\n{text}"
-    rows.append([{'text':'🎖 Медали кураторов', 'url':url+'#/rated'}])
+    rows.append([{'text':'Мой профиль', 'web_app':{'url':url+'#/profile'}}])
+    rows.append([{'text':'🎖 Оценки работ', 'url':url+'#/rated'}])
     button = await asyncio.to_thread(curator.button, entry, user.get('id'))
     if button:
         rows.append([{'text':button['text'], 'web_app':{'url':url+'#/curator'}}])
@@ -16345,15 +16345,6 @@ async def run_bot_listener(
                 tasks.append(mirror.run())
         if hall_available() and telethon_client is not None:
             tasks.append(curator_ingest.sync_loop(telethon_client, cfg.listener_allowed_chats, log))
-        if (hall_available() and home_chat_ref and cfg.webapp_public_url
-                and os.getenv('CURATOR_CABINET_NOTICE') == '2026-12-01'):
-            async def _curator_notice():
-                try:
-                    import curator_notices
-                    await curator_notices.send(api, home_chat_ref, cfg.webapp_public_url, bot_username, log=log)
-                except Exception as exc:
-                    log(f'[curator_notice] campaign failed: {exc}')
-            tasks.append(_curator_notice())
         if game_open():
             # Both settle and announce the game's own clocks -- farm expeditions coming
             # home, yesterday's chatter prizes. With the game closed there is nothing for

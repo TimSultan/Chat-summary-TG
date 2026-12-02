@@ -258,7 +258,7 @@ REPUTATION_TIERS = (
 MAX_CUSTOM_BADGES = 50
 CURATOR_BADGE_ID = "curator"
 CURATOR_BADGE_EMOJI = "🎖"
-CURATOR_BADGE_NAME = "Куратор"
+CURATOR_BADGE_NAME = "Архивный значок"
 CURATOR_TOP = 15
 CUSTOM_BADGE_NAME_MAX_CHARS = 40
 CUSTOM_BADGE_STORE_VERSION = 1
@@ -928,6 +928,18 @@ def _load_deleted_figurines(entry: str) -> dict:
     return data
 
 
+_portfolio_lock = threading.RLock()
+
+
+def _portfolio_mutation(function):
+    @wraps(function)
+    def mutate(*args, **kwargs):
+        with _portfolio_lock:
+            return function(*args, **kwargs)
+    return mutate
+
+
+@_portfolio_mutation
 def delete_figurine_submission(
     entry: str,
     user_id: int | str,
@@ -1002,6 +1014,7 @@ def work_name_list(entry: str, user: "UserStats") -> list:
     return [names.get(str(post[1])) for post in numbered_figurine_posts(user)]
 
 
+@_portfolio_mutation
 def set_work_name(entry: str, user_id: int | str, message_id: int | str, name: str) -> str:
     """Name (or, with an empty `name`, un-name) one work. Returns the stored name."""
     data = _load_work_names(entry)
@@ -1118,38 +1131,21 @@ def _save_custom_badge_data(entry: str, data: dict) -> None:
 
 def curator_badge() -> Badge:
     return Badge(CURATOR_BADGE_ID, CURATOR_BADGE_EMOJI, CURATOR_BADGE_NAME,
-                 "может оценивать работы #япокрасил", custom=True)
+                 "больше не используется", custom=True)
 
 
-@_badge_mutation
 def ensure_curator_badge(entry: str) -> Badge:
-    """Register the functional badge once at startup, outside request rendering."""
-    data = _load_custom_badge_data(entry)
-    if CURATOR_BADGE_ID not in data["badges"]:
-        data["badges"][CURATOR_BADGE_ID] = {
-            "id": CURATOR_BADGE_ID, "emoji": CURATOR_BADGE_EMOJI, "name": CURATOR_BADGE_NAME,
-            "created_at": app_now().isoformat(), "created_by_id": "bot", "created_by_name": "ЕПХ-бот",
-        }
-        _save_custom_badge_data(entry, data)
+    """Legacy compatibility only: the retired system badge is never issued."""
     return curator_badge()
 
 
 def _curator_ids_for(entry: str, data: dict, hall=None) -> set[str]:
-    if hall is None:
-        import hall_of_fame
-        hall = hall_of_fame.snapshot(entry)
-    automatic = {str(a.author_id) for a in hall.artists[:CURATOR_TOP] if a.author_id is not None}
-    manual = {str(uid) for uid, assigned in data["assignments"].items() if CURATOR_BADGE_ID in assigned}
-    return (automatic | manual) - set(data.get("curator_revoked", {}))
+    return set()
 
 
 def curator_ids(entry: str, hall=None) -> set[str]:
-    """One badge-store read for all role checks in a response. No writes on reads."""
-    try:
-        data = _load_custom_badge_data(entry)
-    except (json.JSONDecodeError, OSError, ValueError):
-        return set()
-    return _curator_ids_for(entry, data, hall)
+    """Retired role; old IDs and stored assignments remain readable for backup."""
+    return set()
 
 
 def _revoke_curator_from(entry: str, data: dict, user_ids) -> str | None:
@@ -1257,7 +1253,7 @@ def delete_custom_badge(entry: str, badge_id: str) -> Badge | None:
     a new badge were ever created with the same id. Returns the deleted badge, or None if
     it was already gone."""
     if badge_id == CURATOR_BADGE_ID:
-        raise ValueError("Системный значок куратора нельзя удалить. Его можно забрать у участника.")
+        raise ValueError("Этот значок больше не используется.")
     try:
         data = _load_custom_badge_data(entry)
     except (json.JSONDecodeError, OSError, ValueError):
@@ -1312,7 +1308,7 @@ def rename_custom_badge(entry: str, badge_id: str, text: str) -> Badge | None:
     current emoji, so nobody's habit breaks.
     """
     if badge_id == CURATOR_BADGE_ID:
-        raise ValueError("Системный значок куратора нельзя переименовать.")
+        raise ValueError("Этот значок больше не используется.")
     data = _load_custom_badge_data(entry)
     record = data["badges"].get(str(badge_id))
     if record is None:
@@ -1460,10 +1456,8 @@ def custom_badges_held(entry: str, user_ids) -> list[Badge]:
     for user_id in user_ids:
         for badge_id in (data["assignments"].get(user_id) or {}):
             record = data["badges"].get(badge_id)
-            if record is not None and badge_id not in held:
+            if record is not None and badge_id != CURATOR_BADGE_ID and badge_id not in held:
                 held[badge_id] = _custom_badge(record)
-    if set(user_ids) & _curator_ids_for(entry, data):
-        held[CURATOR_BADGE_ID] = curator_badge()
     return list(held.values())
 
 
@@ -1478,7 +1472,7 @@ def list_custom_badges(entry: str) -> list[Badge]:
             description="выдан администратором",
             custom=True,
         )
-        for record in records
+        for record in records if record["id"] != CURATOR_BADGE_ID
     ]
 
 
@@ -1648,20 +1642,13 @@ def give_custom_badges(entry: str, badge_id: str, targets: list[dict], giver_id,
 
 def _give_custom_badge_for(data, badge_id, user_id, user_display_name, giver_id, giver_name, stack):
     record = data["badges"].get(badge_id)
-    if badge_id == CURATOR_BADGE_ID and record is None:
-        record = data["badges"][badge_id] = {
-            "id": CURATOR_BADGE_ID, "emoji": CURATOR_BADGE_EMOJI, "name": CURATOR_BADGE_NAME,
-            "created_at": app_now().isoformat(), "created_by_id": "bot", "created_by_name": "ЕПХ-бот",
-        }
+    if badge_id == CURATOR_BADGE_ID:
+        raise ValueError('Этот значок больше не используется.')
     if record is None:
         raise ValueError("Этот значок больше не существует.")
     user_assignments = data["assignments"].setdefault(str(user_id), {})
     held = user_assignments.get(badge_id)
     count = _badge_stack_count(held) if held is not None else 0
-    if badge_id == CURATOR_BADGE_ID:
-        stack = False  # A role has one badge; repeated admin taps must not stack it.
-        if data.get("curator_revoked", {}).pop(str(user_id), None) is not None or count > 1:
-            held, count = None, 0
     changed = held is None or stack
     if changed:
         count += 1
@@ -1707,11 +1694,7 @@ def custom_badges_for_user(entry: str, user_id: int | str) -> list[Badge]:
                     custom=True,
                 )
             )
-    # The same functional badge is shown for automatic and manual curators. Resolve
-    # from this already-loaded store, so /stat cannot disagree with the web permission.
     badges = [b for b in badges if b.badge_id != CURATOR_BADGE_ID]
-    if str(user_id) in _curator_ids_for(entry, data):
-        badges.append(curator_badge())
     return badges
 
 

@@ -420,6 +420,76 @@ for (const [hash,path] of [
         result = subprocess.run([node, '-e', script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_private_requests_report_network_and_invalid_response_errors(self):
+        node=shutil.which('node')
+        if not node:
+            self.skipTest('node is not available')
+        source=hall_web.PAGE_HTML.split('async function curatorRequest(',1)[1].split('\nasync function screenRated()',1)[0]
+        script=r'''const assert=require('node:assert/strict');
+const document={readyState:'complete'},window={Telegram:{WebApp:{initData:'signed'}}},PREFIX='/hall';
+let fetch;
+'''+ '\nasync function curatorRequest('+source+r'''
+(async()=>{
+  fetch=async()=>{throw Error('Failed to fetch');};
+  await assert.rejects(curatorRequest('profile'),/Нет соединения с сервером/);
+  fetch=async()=>({ok:false,status:500,json:async()=>{throw Error('Unexpected token');}});
+  await assert.rejects(curatorRequest('profile'),/Не удалось получить данные/);
+  fetch=async()=>({ok:false,status:401,json:async()=>({error:'no initData'})});
+  await assert.rejects(curatorRequest('profile'),/Откройте доску почёта через кнопку в Telegram-боте/);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+'''
+        result=subprocess.run([node,'-e',script],capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_profile_ui_reuses_post_state_blocks_double_submit_and_preserves_errors(self):
+        node=shutil.which('node')
+        if not node:
+            self.skipTest('node is not available')
+        source=hall_web.PAGE_HTML.split('async function screenProfile() {',1)[1].split('\nasync function screenCurator(',1)[0]
+        script=r'''
+const assert=require('node:assert/strict');
+class Element {
+  constructor(tag,attrs,children) {this.tag=tag;Object.assign(this,attrs);this.children=children.flat(Infinity);}
+  replaceChildren(...children) {this.children=children.map(x=>x instanceof Element?x:String(x));}
+  querySelectorAll(tags) {return this.children.filter(x=>x instanceof Element).flatMap(x=>[...(tags.split(',').includes(x.tag)?[x]:[]),...x.querySelectorAll(tags)]);}
+}
+const h=(tag,attrs,...children)=>new Element(tag,attrs,children.filter(x=>x!==null && x!==false));
+const avatar=()=>null,emptyState=t=>h('p',{},t),paintedCard=w=>h('article',{},w.title),section=()=>null;
+const BRAND='Test',BOT='bot',document={},window={confirm:()=>true},responses=new Map();
+const data=title=>({title_max_length:60,artist:{name:'Author',painted:[{id:'100',title}],entries:[]}});
+let calls=[],results=[data('')];
+const curatorRequest=async(path,body)=>{calls.push([path,body]);return await results.shift();};
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+'''+'\nasync function screenProfile() {'+source+r'''
+(async()=>{
+  const nodes=await screenProfile(),root=h('main',{},nodes),holder=nodes[1];
+  assert(!holder.children.includes('null'));
+  root.querySelectorAll('input')[0].value='<b>Title</b>';
+  let resolve;
+  results=[new Promise(r=>resolve=r)];
+  const form=root.querySelectorAll('form')[0];
+  form.onsubmit({preventDefault(){}});
+  form.onsubmit({preventDefault(){}});
+  assert.equal(calls.length,2);
+  assert(root.querySelectorAll('button,input').every(x=>x.disabled));
+  resolve(data('<b>Title</b>'));await flush();
+  assert.equal(calls.length,2); // GET + one POST, with no refresh request
+  assert(!holder.children.includes('null'));
+  assert(root.querySelectorAll('button,input').every(x=>!x.disabled));
+  results=[Promise.resolve().then(()=>{throw Error('Save failed');})];
+  root.querySelectorAll('input')[0].value='Keep input';
+  root.querySelectorAll('form')[0].onsubmit({preventDefault(){}});await flush();
+  assert.equal(root.querySelectorAll('input')[0].value,'Keep input');
+  assert.equal(root.querySelectorAll('p').find(x=>x.role==='alert').textContent,'Save failed');
+  assert(root.querySelectorAll('button,input').every(x=>!x.disabled));
+  window.confirm=()=>false;
+  root.querySelectorAll('button').find(x=>x.children.includes('Удалить работу')).onclick();
+  assert.equal(calls.length,3); // cancel sends nothing
+})().catch(e=>{console.error(e);process.exitCode=1;});
+'''
+        result=subprocess.run([node,'-e',script],capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr)
+
     def test_curator_target_ui_uses_post_state_and_clears_initial_link(self):
         node = shutil.which('node')
         if node is None:
@@ -432,6 +502,7 @@ class Element {
   append(child) { this.children.push(child); }
   replaceChildren(...children) { this.children=children.flat(Infinity); }
   setAttribute(key,value) { this[key]=value; }
+  querySelector(tag) { return this.querySelectorAll(tag)[0]; }
   querySelectorAll(tag) { return this.children.filter(x=>x instanceof Element).flatMap(x=>[...(x.tag===tag?[x]:[]),...x.querySelectorAll(tag)]); }
   scrollIntoView() {}
 }
