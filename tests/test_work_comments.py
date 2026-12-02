@@ -338,7 +338,7 @@ class Element {
 const h=(tag,attrs,...children)=>new Element(tag,attrs||{},children);
 const document={getElementById:()=>h('div',{}),querySelector:()=>null};
 const PREFIX='/hall',BOT='bot',BRAND='b',NEEDS_TELEGRAM='need',MONTHS_GEN=[],responses=new Map(),lbList=[],lbIndex=0;
-const avatar=()=>null,parseDate=()=>null,picture=()=>null,dayLabel=()=>'',weekLabel=()=>'',emptyState=t=>h('p',{},t);
+const avatar=()=>null,parseDate=()=>null,picture=()=>null,dayLabel=()=>'',weekLabel=()=>'',emptyState=t=>h('p',{},t),telegramOnly=()=>h('p',{},'need');
 const store={};const localStorage={getItem:k=>k in store?store[k]:null,setItem:(k,v)=>{store[k]=v;}};
 let signed='',calls=[];
 const initData=()=>signed;

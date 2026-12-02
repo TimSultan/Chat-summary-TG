@@ -1374,9 +1374,14 @@ typed. It rewrites the contest in the hall, the results record it would be impor
 again (`voting.relabel_results`), so the name survives a re-import, and remembers the theme
 for the next `/vote собрать`.
 
-**`/hall`** itself (also `/зал`, `/доска`, and in both command menus) answers with the link:
-a plain url in a group, so anybody can open it, and in the DM a Mini App button plus "Открыть
-в браузере". The administrator's bare `/vote` panel has a "🏆 Доска почёта" button too.
+**`/hall`** itself (also `/зал`, `/доска`, and in both command menus) answers with the hall.
+In the DM every button opens the Mini App — the hall, «Мой профиль», «💬 Комментарии», «🎖 Оценки
+работ», «Оценить работы» — and none is a plain link: a plain link opens the site in Telegram's
+in-app browser, where Telegram tells it nobody's identity and the private tabs cannot work.
+In a group (no web_app buttons there) the button is the `?start=hall` deep link into that DM,
+with the address in the text for a quick look. Opened as a bare website anyway, a private tab
+shows one «Открыть в Telegram» button. The administrator's bare `/vote` panel has a
+"🏆 Доска почёта" button too.
 
 **Contest screens are public and read-only.** There is nothing to vote with and nothing a voter must not see:
 only closed contests are in it, and the chat saw their results announced. Each screen asks

@@ -100,19 +100,30 @@ class _Hall(unittest.TestCase):
 
 
 class HallCommandTests(_Hall):
-    def test_in_a_group_it_is_one_link_anybody_can_open(self):
+    def test_in_a_group_the_button_leads_into_the_mini_app(self):
+        """A group cannot carry a web_app button, and a plain link opened the hall as a bare
+        site in Telegram's in-app browser, where the private tabs know nobody."""
         api = self._type("/hall", chat_type="supergroup")
         text, markup = api.sent[0]
-        self.assertIn("https://example.com/hall", text)
+        self.assertIn("https://example.com/hall", text)   # still there for a quick look
         self.assertEqual(_buttons(markup), [{"text": bot_listener.HALL_OPEN_BUTTON_TEXT,
-                                             "url": "https://example.com/hall"}])
+                                             "url": "https://t.me/testbot?start=hall"}])
+
+    def test_in_the_dm_every_hall_button_opens_the_mini_app(self):
+        text, markup = self._type("/hall", user=STRANGER).sent[0]
+        buttons = _buttons(markup)
+        self.assertNotIn("https://example.com", text)
+        self.assertFalse([b for b in buttons if "url" in b])
+        self.assertEqual([b["web_app"]["url"] for b in buttons], [
+            "https://example.com/hall", "https://example.com/hall#/profile",
+            "https://example.com/hall#/talk", "https://example.com/hall#/rated",
+            "https://example.com/hall#/curator"])
 
     def test_in_the_dm_an_administrator_also_gets_the_history_import(self):
         _, markup = self._type("/hall").sent[0]
         buttons = _buttons(markup)
         self.assertEqual(buttons[0]["web_app"], {"url": "https://example.com/hall"})
-        self.assertEqual(buttons[1]["url"], "https://example.com/hall")
-        self.assertEqual(buttons[2]["callback_data"], f"hallaction:import:{ADMIN['id']}")
+        self.assertEqual(buttons[1]["callback_data"], f"hallaction:import:{ADMIN['id']}")
         stranger = _buttons(self._type("/hall", user=STRANGER).sent[0][1])
         self.assertFalse(any("callback_data" in b for b in stranger))
 

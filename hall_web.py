@@ -723,6 +723,7 @@ PAGE_HTML = r"""<!doctype html>
             background: var(--card); color: var(--fg); font: inherit; }
   .search:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
   .error { color: #ff8a80; }
+  .openInTelegram { display: inline-flex; width: auto; align-items: center; justify-content: center; padding: 12px 22px; margin-top: 6px; color: #fff; }
   .skeleton { height: 220px; border-radius: var(--radius); background: linear-gradient(90deg, var(--card), var(--card-hi), var(--card));
               background-size: 200% 100%; animation: sk 1.2s infinite; }
   @keyframes sk { to { background-position: -200% 0; } }
@@ -977,6 +978,14 @@ function section(title, moreHref, moreText, ...body) {
   return h("section", {class: "section"},
     h("div", {class: "sectionHead"}, h("h2", {}, title), moreHref ? h("a", {class: "more", href: moreHref}, moreText) : null),
     ...body);
+}
+
+// A private tab opened as a bare website (a plain link, Telegram's in-app browser): there
+// is nobody signed in, so instead of an error, the one tap that opens it in Telegram.
+function telegramOnly() {
+  return h("div", {class: "empty"}, h("div", {class: "e"}, "📲"),
+    h("p", {}, "Эта вкладка открывается в Telegram. Сейчас доска открыта как обычный сайт — Telegram не сообщает ему, кто вы."),
+    BOT ? h("a", {class: "confirmRating openInTelegram", href: `https://t.me/${BOT}?start=hall`}, "Открыть в Telegram") : null);
 }
 
 function emptyState(text) {
@@ -1360,6 +1369,7 @@ async function screenProfile() {
     holder.replaceChildren(...artistPage(data.artist, ownerTools(data)).filter(Boolean));
   }
   async function reload() {
+    if (!initData()) { holder.replaceChildren(telegramOnly()); return; }
     holder.replaceChildren(h('p',{class:'muted'},'Загрузка профиля…'));
     try { draw(await curatorRequest('profile')); }
     catch(e) { holder.replaceChildren(emptyState(e.message),
@@ -1446,8 +1456,11 @@ async function screenCurator(target) {
           : h('section',{class:'reviewRating'},
               choices,confirm,error)));
   }
-  try { draw(await curatorRequest('queue'+(target ? '?target='+encodeURIComponent(target) : ''))); }
-  catch(e) { holder.replaceChildren(emptyState(e.message),...(target ? [others()] : [])); }
+  if (!initData()) holder.replaceChildren(telegramOnly());
+  else {
+    try { draw(await curatorRequest('queue'+(target ? '?target='+encodeURIComponent(target) : ''))); }
+    catch(e) { holder.replaceChildren(emptyState(e.message),...(target ? [others()] : [])); }
+  }
   return [h('div',{class:'reviewHead'},h('h1',{},'Оценить работы'),pending),
     h('p',{class:'muted reviewCriteria'},'Мастерство · подача · идея · впечатление'),holder,curatorRules()];
 }
@@ -1786,9 +1799,9 @@ async function screenTalk() {
     catch (e) { /* not remembered: everything stays unmarked */ }
   }
   async function reload() {
+    if (!initData()) { holder.replaceChildren(telegramOnly()); return; }
     holder.replaceChildren(h("p", {class: "muted"}, "Загрузка комментариев…"));
     try {
-      if (!initData()) throw new Error(NEEDS_TELEGRAM);
       draw(await commentsRequest("/mine"));
     } catch (e) {
       holder.replaceChildren(emptyState(e.message),

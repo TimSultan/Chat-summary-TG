@@ -7720,11 +7720,11 @@ async def handle_curator_command(api, cfg, message, entry, bot_username=None, lo
     button = await asyncio.to_thread(curator.button, entry, (message.get('from') or {}).get('id'))
     if not button:
         await api.send_message(chat['id'], 'Откройте оценивание через Telegram.', reply_markup={
-            'inline_keyboard': [[{'text':'🎖 Оценки работ', 'url':url+'#/rated'}]]})
+            'inline_keyboard': [[{'text':'🎖 Оценки работ', 'web_app':{'url':url+'#/rated'}}]]})
         return
     await api.send_message(chat['id'], '🎖 Выбери медаль и подтверди оценку — следующая работа откроется сразу.',
         reply_markup={'inline_keyboard': [[{'text':button['text'],'web_app':{'url':url+'#/curator'}}],
-                                        [{'text':'Оценки работ','url':url+'#/rated'}]]})
+                                        [{'text':'Оценки работ','web_app':{'url':url+'#/rated'}}]]})
 
 
 def _hall_page_url(cfg) -> str | None:
@@ -8004,7 +8004,7 @@ async def handle_hall_command(
                 f"Без фото остались {gone} работ: их посты в чате удалены, взять фото неоткуда. "
                 "Имена, места и голоса на месте."
             )
-        await reply("\n".join(lines), reply_markup={"inline_keyboard": [[{"text": HALL_OPEN_BUTTON_TEXT, "url": url}]]})
+        await reply("\n".join(lines), reply_markup={"inline_keyboard": [[{"text": HALL_OPEN_BUTTON_TEXT, "web_app": {"url": url}}]]})
         return
 
     if wants_contests or theme_request is not None:
@@ -8042,13 +8042,21 @@ async def handle_hall_command(
         if hall.contests else
         "Пока пусто: первый победитель появится здесь, как только закроется голосование."
     )
-    text = f"Доска почёта — победители, их работы и вся хронология итогов.\n{summary}\n\n{url}"
+    text = f"Доска почёта — победители, их работы и вся хронология итогов.\n{summary}"
     if not is_private:
-        await reply(text, reply_markup={"inline_keyboard": [[{"text": HALL_OPEN_BUTTON_TEXT, "url": url}]]})
+        # A web_app button is private-chat only. A plain link here opened the hall as a
+        # bare website in Telegram's in-app browser, where Telegram tells it nobody's name
+        # and «Мой профиль», «Комментарии» and «Оценить работы» could only ask to be
+        # opened from the bot. So the button is the deep link into the bot's DM, whose
+        # buttons open the Mini App; the address stays in the text for a quick look.
+        button = ({"text": HALL_OPEN_BUTTON_TEXT, "url": f"https://t.me/{bot_username}?start=hall"}
+                  if bot_username else {"text": HALL_OPEN_BUTTON_TEXT, "url": url})
+        await reply(f"{text}\n\n{url}", reply_markup={"inline_keyboard": [[button]]})
         return
+    # Every button in the DM opens the Mini App: no plain link to the site, which would
+    # open it in the in-app browser without the reader's identity (see above).
     rows = [
         [{"text": HALL_OPEN_BUTTON_TEXT, "web_app": {"url": url}}],
-        [{"text": "Открыть в браузере", "url": url}],
     ]
     if await is_admin():
         rows.append([{"text": "📥 Перенести историю итогов",
@@ -8059,8 +8067,9 @@ async def handle_hall_command(
         warning = storage.persistence_warning()
         if warning:
             text = f"{warning}\n\n{text}"
-    rows.append([{'text':'Мой профиль', 'web_app':{'url':url+'#/profile'}}])
-    rows.append([{'text':'🎖 Оценки работ', 'url':url+'#/rated'}])
+    rows.append([{'text':'Мой профиль', 'web_app':{'url':url+'#/profile'}},
+                 {'text':'💬 Комментарии', 'web_app':{'url':url+'#/talk'}}])
+    rows.append([{'text':'🎖 Оценки работ', 'web_app':{'url':url+'#/rated'}}])
     button = await asyncio.to_thread(curator.button, entry, user.get('id'))
     if button:
         rows.append([{'text':button['text'], 'web_app':{'url':url+'#/curator'}}])
