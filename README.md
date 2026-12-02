@@ -1520,6 +1520,11 @@ onto them. Anybody reads; writing needs signed Telegram initData, the same rule 
 - Up to 1000 characters, whitespace tidied; the same text twice within a minute posts
   once; 30 comments per person per hour.
 - Not shown on the «Оценить работы» card: other people's opinions would anchor the medal.
+- **Комментарии** (`/hall#/talk`, the second tab) lists what other people wrote under the
+  signed-in user's own works — portfolio and contest — newest first (the latest 200), each
+  with the work's preview and name; a tap opens the work in the viewer with its comments.
+  The author's own replies are left out. What arrived since the last visit is marked
+  «новый» (remembered per device in `localStorage`). `GET /hall/api/comments/mine`.
 - Stored in `curator.sqlite3` (`comments`, schema version 2), keyed `p<work id>` or
   `c<contest id>:<entry id>`. Every answer carries the work's fresh comments, so the page
   never asks again; all store work runs in a worker thread.

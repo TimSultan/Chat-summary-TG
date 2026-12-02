@@ -584,7 +584,7 @@ links.forEach(l=>l.classList.owner=l);
 const document={querySelectorAll:()=>links};
 let shown=null;
 const app={replaceChildren(...nodes){shown=nodes.join('');}}, h=(tag,attrs,text)=>text;
-const screenProfile=()=>'profile-screen',screenHome=()=>'hall-screen',screenRated=()=>'',screenCurator=()=>'',
+const screenProfile=()=>'profile-screen',screenHome=()=>'hall-screen',screenRated=()=>'',screenCurator=()=>'',screenTalk=()=>'',
   screenContests=()=>'',screenContest=()=>'',screenArtists=()=>'',screenArtist=()=>'',screenThemes=()=>'';
 """ + launch + router + r"""
 route().then(()=>{
@@ -607,7 +607,7 @@ route().then(()=>{
 
     def test_my_profile_is_the_first_tab_and_the_hall_keeps_its_own(self):
         nav = re.search(r'<nav class="nav" id="nav">(.*?)</nav>', hall_web.PAGE_HTML, re.S).group(1)
-        self.assertEqual(re.findall(r'data-r="([a-z]*)"', nav)[:2], ['profile', 'hall'])
+        self.assertEqual(re.findall(r'data-r="([a-z]*)"', nav)[:3], ['profile', 'talk', 'hall'])
         self.assertIn('href="#/hall"', nav)
         self.assertIn('class="brand" href="#/hall"', hall_web.PAGE_HTML)
 

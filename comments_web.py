@@ -1,6 +1,7 @@
 """Comment endpoints mounted on the Hall (work_comments.py holds the rules and the store).
 
 GET  <prefix>/api/comments?work=<key>   anybody; with initData, also which are yours
+GET  <prefix>/api/comments/mine         initData: comments under your own works
 POST <prefix>/api/comments              {init_data, work, text, anonymous}
 POST <prefix>/api/comments/delete       {init_data, work, id}
 
@@ -21,7 +22,7 @@ import work_comments
 MODERATOR_TTL = 300
 
 
-def attach(app: web.Application, entry: str, prefix: str) -> None:
+def attach(app: web.Application, entry: str, prefix: str, link_base=None) -> None:
     moderators: dict[int, tuple[float, bool]] = {}
 
     async def is_moderator(request, user) -> bool:
@@ -95,7 +96,17 @@ def attach(app: web.Application, entry: str, prefix: str) -> None:
         return await respond(lambda: work_comments.delete(
             entry, body.get("work"), body.get("id"), user["id"], moderator, prefix))
 
+    async def mine(request):
+        from vote_web import _authenticate
+        import hall_of_fame
+        import hall_web
+        user = await _authenticate(request)
+        link = await link_base(request) if link_base else None
+        return await respond(lambda: hall_web.inbox_payload(
+            hall_of_fame.snapshot(entry), prefix, user["id"], link, entry))
+
     app.add_routes([
+        web.get(prefix + "/api/comments/mine", mine),
         web.get(prefix + "/api/comments", read),
         web.post(prefix + "/api/comments", post),
         web.post(prefix + "/api/comments/delete", delete),

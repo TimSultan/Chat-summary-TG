@@ -200,6 +200,61 @@ class CommentApiTests(Store, AsyncTestCase):
             self.assertEqual(response.status, 200)
 
 
+class CommentInboxTests(CommentApiTests):
+    """«Комментарии»: what others wrote under the signed-in user's own works."""
+
+    async def inbox(self, user, status=200):
+        response = await self.client.get(PATH + '/mine', headers={'X-Telegram-Init-Data': _init_data(user)})
+        self.assertEqual(response.status, status)
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        self.assertIn('Server-Timing', response.headers)
+        return await response.json()
+
+    async def test_it_needs_a_signed_user(self):
+        for headers in [{}, {'X-Telegram-Init-Data': _init_data(100) + 'forged'}]:
+            response = await self.client.get(PATH + '/mine', headers=headers)
+            self.assertEqual(response.status, 401)
+
+    async def test_it_lists_others_comments_under_my_works_only_newest_first(self):
+        self.add('101', author=200, color='blue')
+        await self.post(5, 'Под моей')
+        await self.post(6, 'Анонимно под моей', anonymous=True, username='hidden_six')
+        await self.post(100, 'Мой ответ')                 # the author's own: not news to them
+        await self.post(5, 'Под чужой', work='p101')
+        data = await self.inbox(100)
+        self.assertEqual(data['count'], 2)
+        self.assertEqual([c['text'] for c in data['comments']], ['Анонимно под моей', 'Под моей'])
+        self.assertEqual({c['work'] for c in data['comments']}, {PAINTED})
+        # Only the works the comments are under, each ready for the photo viewer.
+        self.assertEqual(list(data['works']), [PAINTED])
+        work = data['works'][PAINTED]
+        self.assertTrue(work['thumb'])
+        self.assertTrue(work['photos'])
+        self.assertEqual(work['comment_key'], PAINTED)
+        self.assertEqual(data['comments'][0]['author'], {'name': work_comments.ANONYMOUS_NAME, 'anonymous': True})
+        self.assertNotIn('hidden_six', json.dumps(data))
+        self.assertEqual((await self.inbox(200))['count'], 1)
+        self.assertEqual(await self.inbox(999), {'count': 0, 'comments': [], 'works': {}})
+
+    async def test_contest_works_are_mine_too(self):
+        await self.post(5, 'Под конкурсной', work=CONTEST)
+        data = await self.inbox(3)
+        self.assertEqual([c['work'] for c in data['comments']], [CONTEST])
+        self.assertIn('contest_title', data['works'][CONTEST])
+
+    async def test_a_deleted_work_takes_its_comments_with_it(self):
+        await self.post(5, 'Под моей')
+        curator.manage_work(CHAT, 100, '100', 'delete')
+        self.assertEqual((await self.inbox(100))['count'], 0)
+
+    async def test_it_reads_the_store_a_bounded_number_of_times(self):
+        for n in range(5):
+            await self.post(5 + n, f'Комментарий {n}')
+        with patch('curator.database', wraps=curator.database) as connections:
+            await self.inbox(100)
+            self.assertEqual(connections.call_count, 2)   # the portfolio, then the comments
+
+
 class CommentStoreMigrationTests(Store, unittest.TestCase):
     def setUp(self):
         self.setup_store()
@@ -266,6 +321,47 @@ const flush=()=>new Promise(r=>setImmediate(r));
         result = subprocess.run([node, '-e', script], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+
+    def test_the_comments_tab_asks_once_and_never_without_a_signed_user(self):
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('node is not available')
+        source = hall_web.PAGE_HTML.split('// ------------------------------------------------------------------- comments', 1)[1] \
+            .split('// ------------------------------------------------------------------- boot', 1)[0]
+        script = r"""
+const assert=require('node:assert/strict');
+class Element {
+  constructor(tag,attrs,children) {this.tag=tag;Object.assign(this,attrs);this.children=children.flat(Infinity).filter(x=>x!==null&&x!==false&&x!==undefined);}
+  replaceChildren(...children) {this.children=children.flat(Infinity);}
+  querySelectorAll(cls) {return this.children.filter(x=>x instanceof Element).flatMap(x=>[...((x.class||'').split(' ').includes(cls)?[x]:[]),...x.querySelectorAll(cls)]);}
+}
+const h=(tag,attrs,...children)=>new Element(tag,attrs||{},children);
+const document={getElementById:()=>h('div',{}),querySelector:()=>null};
+const PREFIX='/hall',BOT='bot',BRAND='b',NEEDS_TELEGRAM='need',MONTHS_GEN=[],responses=new Map(),lbList=[],lbIndex=0;
+const avatar=()=>null,parseDate=()=>null,picture=()=>null,dayLabel=()=>'',weekLabel=()=>'',emptyState=t=>h('p',{},t);
+const store={};const localStorage={getItem:k=>k in store?store[k]:null,setItem:(k,v)=>{store[k]=v;}};
+let signed='',calls=[];
+const initData=()=>signed;
+const fetch=async(url,options)=>{calls.push(url);return {ok:true,json:async()=>({count:2,works:{p1:{comment_key:'p1',curator_work:true,thumb:'t'}},
+  comments:[{id:9,work:'p1',text:'Новое',author:{name:'A',anonymous:false}},{id:3,work:'p1',text:'Старое',author:{name:'Аноним',anonymous:true}}]})};};
+""" + source + r"""
+(async()=>{
+  let nodes=await screenTalk();
+  assert.equal(calls.length,0);                                  // a browser asks nothing
+  assert(JSON.stringify(nodes[2].children).includes('need'));
+  signed='signed';
+  nodes=await screenTalk();
+  assert.deepEqual(calls,['/hall/api/comments/mine']);
+  assert.equal(nodes[2].querySelectorAll('inboxItem').length,2);
+  assert.equal(nodes[2].querySelectorAll('fresh').length,0);     // first visit: nothing marked
+  assert.equal(store.hall_talk_seen,'9');
+  store.hall_talk_seen='5';
+  nodes=await screenTalk();
+  assert.equal(nodes[2].querySelectorAll('inboxItem').filter(x=>x.class.includes('fresh')).length,1);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+        result = subprocess.run([node, '-e', script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 if __name__ == '__main__':
     unittest.main()

@@ -548,7 +548,7 @@ const window={scrollY:0,scrollTo(){}};
 const document={readyState:'loading',querySelectorAll:()=>[]};
 const PREFIX='/hall', scrolls=new Map(), tg=()=>null;
 const app={replaceChildren(){}},h=()=>({});
-const screenRated=()=>[],screenHome=()=>[],screenContests=()=>[],screenContest=()=>[],screenArtists=()=>[],screenArtist=()=>[],screenThemes=()=>[],screenProfile=()=>[];
+const screenRated=()=>[],screenHome=()=>[],screenContests=()=>[],screenContest=()=>[],screenArtists=()=>[],screenArtist=()=>[],screenThemes=()=>[],screenProfile=()=>[],screenTalk=()=>[];
 ''' + launch_source + r'''
 let request;
 const fetch=async(url,options)=>{request={url,...options};return {ok:true,json:async()=>[]};};

@@ -131,3 +131,21 @@ def delete(entry: str, key, comment_id, user_id, moderator: bool = False, base: 
         else:
             raise PermissionError("Удалять можно только свои комментарии.")
         return _listing(db, key, user_id, moderator, base)
+
+
+INBOX = 200   # the newest this many comments under one person's works are sent
+
+
+def received(entry: str, user_id, keys, base: str = "/hall") -> tuple[int, list[dict]]:
+    """Comments other people left under the given works (one person's own), newest
+    first: (how many there are, the newest INBOX of them, each with its work's key)."""
+    keys = sorted(set(keys))
+    if not keys or not (hall._hall_dir() / hall._key(entry) / "curator.sqlite3").exists():
+        return 0, []
+    user_id = int(user_id)
+    where = "deleted_at IS NULL AND user_id!=? AND work IN (%s)" % ",".join("?" * len(keys))
+    with curator.database(entry) as db:
+        count = db.execute("SELECT COUNT(*) FROM comments WHERE " + where, (user_id, *keys)).fetchone()[0]
+        rows = db.execute("SELECT * FROM comments WHERE " + where + " ORDER BY id DESC LIMIT ?",
+                          (user_id, *keys, INBOX)).fetchall()
+    return count, [dict(_comment(row, user_id, False, base), work=row["work"]) for row in rows]

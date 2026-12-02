@@ -32,6 +32,7 @@ import curator_web
 import comments_web
 import stats
 import voting
+import work_comments
 
 ROUTE_PREFIX = "/hall"
 # The community's name, in the page title and its header.
@@ -293,6 +294,24 @@ def owner_payload(hall: hall_of_fame.Hall, base: str, user: dict, link_base: str
     return data
 
 
+def inbox_payload(hall: hall_of_fame.Hall, base: str, user_id, link_base: str | None, entry: str) -> dict:
+    """«Комментарии»: what other people wrote under the signed-in user's works -- their
+    contest works and their portfolio -- newest first. Each comment names its work by key;
+    `works` holds only the works those comments are under, each as the photo viewer
+    draws it, so the page opens one straight onto its comments."""
+    works = {}
+    artist = hall.by_key.get(str(user_id))
+    for contest, work in (artist.entries if artist else []):
+        payload = dict(_work_full(base, contest, work, link_base), contest_title=contest.label(),
+                       contest_week=contest.week(), contest_badge=contest.winner_badge())
+        works[payload["comment_key"]] = payload
+    for work in curator.gallery(entry, base, link_base, author=int(user_id))["works"]:
+        works[work["comment_key"]] = work
+    count, comments = work_comments.received(entry, user_id, works, base)
+    under = {comment["work"] for comment in comments}
+    return {"count": count, "comments": comments, "works": {k: w for k, w in works.items() if k in under}}
+
+
 # ----------------------------------------------------------------------------- handlers
 
 
@@ -443,7 +462,7 @@ def attach(app: web.Application, entry: str, log=print, route_prefix: str = ROUT
     app[_CHAT_CACHE_KEY] = {}
     app[_BOT_KEY] = (bot_username or "").lstrip("@")
     curator_web.attach(app, entry, prefix, _link_base)
-    comments_web.attach(app, entry, prefix)
+    comments_web.attach(app, entry, prefix, _link_base)
     app.add_routes([
         web.get(prefix, handle_page),
         web.get(f"{prefix}/", handle_page),
@@ -759,6 +778,21 @@ PAGE_HTML = r"""<!doctype html>
   .sheetSend { width: auto; min-height: 40px; padding: 8px 18px; }
   .sheetForm .error:empty { display: none; }
   .sheetForm .error { margin: 0; font-size: 14px; }
+  .inbox { display: grid; gap: 10px; margin-top: 18px; max-width: 760px; }
+  .inboxItem { display: flex; gap: 12px; padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; }
+  .inboxItem.fresh { border-color: rgba(51,144,236,.6); }
+  .inboxThumb { flex: none; width: 72px; height: 72px; padding: 0; border: 0; border-radius: 10px; overflow: hidden;
+                background: var(--card-hi); cursor: zoom-in; }
+  .inboxThumb img { width: 100%; height: 100%; object-fit: cover; }
+  .inboxThumb .noPic { height: 100%; display: flex; align-items: center; justify-content: center; font-size: 10px; color: var(--muted); }
+  .inboxBody { flex: 1; min-width: 0; }
+  .inboxWork { display: block; max-width: 100%; padding: 0; border: 0; background: none; color: var(--accent); font-weight: 600;
+               font-size: 13px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .inboxBody .meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 13px; color: var(--muted); margin-top: 2px; }
+  .inboxBody .meta b { color: var(--fg); }
+  .inboxBody .text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; margin-top: 2px;
+                     display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .tag.fresh { background: var(--accent); color: #fff; }
   .talk { position: absolute; right: 8px; top: 8px; border: 0; padding: 3px 9px; border-radius: 999px;
           background: rgba(0,0,0,.62); color: #fff; font-size: 12px; font-weight: 700; }
   .ratingPanel {background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px}
@@ -804,6 +838,7 @@ PAGE_HTML = r"""<!doctype html>
     <a class="brand" href="#/hall"><span class="cup">🏆</span> Доска почёта <small>__BRAND__</small></a>
     <nav class="nav" id="nav">
       <a href="#/profile" data-r="profile">Мой профиль</a>
+      <a href="#/talk" data-r="talk">Комментарии</a>
       <a href="#/hall" data-r="hall">Зал славы</a>
       <a href="#/contests" data-r="contests">Хронология</a>
       <a href="#/artists" data-r="artists">Художники</a>
@@ -1460,6 +1495,7 @@ function routePath() {
 const ROUTES = [
   [/^$/, IN_TELEGRAM ? () => screenProfile() : screenHome, IN_TELEGRAM ? "profile" : "hall"],
   [/^profile$/, () => screenProfile(), "profile"],
+  [/^talk$/, screenTalk, "talk"],
   [/^hall$/, screenHome, "hall"],
   [/^rated$/, screenRated, "rated"],
   [/^curator(?:\/([^/]+))?$/, screenCurator, "curator"],
@@ -1706,6 +1742,63 @@ function commentForm(ctx) {
     h("div", {class: "sheetRow"},
       h("label", {class: "anonToggle", title: "Имя и аватар не будут показаны никому"}, anonymous, "Анонимно"), send),
     ctx.error);
+}
+
+// «Комментарии»: what other people wrote under the reader's works, newest first. A tap on
+// a work opens it in the photo viewer with its comments, ready for an answer. What is new
+// since the last visit is marked; that is remembered per device only.
+const TALK_SEEN = "hall_talk_seen";
+
+function workLabel(work) {
+  if (work.title) return work.title;
+  if (work.curator_work) return `#япокрасил · ${dayLabel(work.posted_at)}`;
+  return [work.contest_badge, work.contest_title, work.contest_week ? weekLabel(work.contest_week) : ""].filter(Boolean).join(" ");
+}
+
+function inboxItem(c, work, list, fresh) {
+  const open = () => { openLightbox(list, list.indexOf(work)); openComments(work); };
+  const label = workLabel(work);
+  return h("article", {class: "inboxItem" + (fresh ? " fresh" : "")},
+    h("button", {class: "inboxThumb", type: "button", "aria-label": `Открыть работу: ${label}`, onclick: open}, picture(work.thumb, label)),
+    h("div", {class: "inboxBody"},
+      h("button", {class: "inboxWork", type: "button", onclick: open}, label),
+      h("div", {class: "meta"}, h("b", {}, c.author.anonymous ? "Аноним" : c.author.name), h("span", {}, whenLabel(c.created_at)),
+        fresh ? h("span", {class: "tag fresh"}, "новый") : null,
+        work.post_url ? h("a", {class: "more", href: work.post_url, target: "_blank", rel: "noopener"}, "Пост ↗") : null),
+      h("div", {class: "text"}, c.text)));
+}
+
+async function screenTalk() {
+  document.title = `Комментарии · ${BRAND}`;
+  const holder = h("div", {"aria-live": "polite"});
+  function draw(data) {
+    const list = [...new Set(data.comments.map((c) => c.work))].map((key) => data.works[key]).filter(Boolean);
+    let seen = null;
+    try { seen = localStorage.getItem(TALK_SEEN); } catch (e) { /* private mode: nothing is marked */ }
+    const items = data.comments.filter((c) => data.works[c.work])
+      .map((c) => inboxItem(c, data.works[c.work], list, seen !== null && c.id > +seen));
+    holder.replaceChildren(...[
+      items.length ? h("div", {class: "inbox"}, items)
+        : emptyState("Под вашими работами пока нет комментариев. Они появятся здесь, как только кто-нибудь напишет."),
+      data.count > data.comments.length ? h("p", {class: "hint"}, `Показаны последние ${data.comments.length} из ${data.count}.`) : null,
+    ].filter(Boolean));
+    try { if (data.comments.length) localStorage.setItem(TALK_SEEN, String(Math.max(+seen || 0, data.comments[0].id))); }
+    catch (e) { /* not remembered: everything stays unmarked */ }
+  }
+  async function reload() {
+    holder.replaceChildren(h("p", {class: "muted"}, "Загрузка комментариев…"));
+    try {
+      if (!initData()) throw new Error(NEEDS_TELEGRAM);
+      draw(await commentsRequest("/mine"));
+    } catch (e) {
+      holder.replaceChildren(emptyState(e.message),
+        ...(initData() ? [h("button", {class: "chip", onclick: reload}, "Повторить")] : []),
+        ...(BOT ? [h("a", {class: "chip", href: `https://t.me/${BOT}?start=hall`}, "Открыть Telegram-бота")] : []));
+    }
+  }
+  await reload();
+  return [h("h1", {}, "Комментарии к моим работам"),
+    h("p", {class: "lead"}, "Что пишут под вашими работами. Нажмите на работу, чтобы открыть её и ответить."), holder];
 }
 
 // ------------------------------------------------------------------- boot
