@@ -712,6 +712,8 @@ route().then(()=>{
         button = kwargs['reply_markup']['inline_keyboard'][0][0]
         self.assertEqual(button['text'], 'Оценить работу')
         self.assertNotIn('web_app', button)
+        # Under it, the four medals: a rating straight from the chat.
+        self.assertEqual(kwargs['reply_markup']['inline_keyboard'][1:], curator.rate_buttons('102'))
         token = button['url'].split('?start=')[1]
         cfg.listener_allowed_chats = []
         cfg.stats_enabled = False

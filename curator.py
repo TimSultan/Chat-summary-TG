@@ -358,6 +358,41 @@ def queue(entry, user_id, base='/hall', link=None, vote=None, target=None, stay=
         return _queue(db, user_id, base, link, titles)
 
 
+RATE_CALLBACK_PREFIX = 'crate'
+
+
+def rate_buttons(work_id):
+    """The four medals under the chat's «Работа принята.», two to a row: whole words fit."""
+    medal = lambda level, label: {'text': label, 'callback_data': f'{RATE_CALLBACK_PREFIX}:{work_id}:{level}'}
+    return [[medal(0, '🎨 Без медали'), medal(4, '🥉 Бронза')],
+            [medal(6, '🥈 Серебро'), medal(8, '🥇 Золото')]]
+
+
+def rate_from_chat(entry, user_id, work_id, level):
+    """One medal from the chat's buttons, by the rating card's rules: once per person
+    (a vote is never changed), never one's own work, only an eligible work. Returns
+    ('recorded' or 'already', how many have rated the work now)."""
+    if not can_vote(entry, user_id):
+        raise PermissionError('Оценивать можно из Telegram.')
+    if type(level) is not int or level not in LEVELS:
+        raise ValueError('Такой медали нет.')
+    with database(entry, write=True) as db:
+        row = db.execute('SELECT author_id, eligible FROM works WHERE id=? AND NOT is_deleted(message_id)',
+                         (work_id,)).fetchone()
+        if row is None or not row['eligible']:
+            raise ValueError('Эта работа недоступна для оценки.')
+        if row['author_id'] == int(user_id):
+            raise PermissionError('Свою работу оценивать нельзя.')
+        state = 'already'
+        if not db.execute('SELECT 1 FROM votes WHERE work_id=? AND user_id=?', (work_id, user_id)).fetchone():
+            db.execute('INSERT INTO votes VALUES (?,?,?,?)', (work_id, user_id, level, now()))
+            state = 'recorded'
+        count = db.execute('SELECT COUNT(*) FROM votes WHERE work_id=?', (work_id,)).fetchone()[0]
+        if state == 'recorded' and count >= MIN_VOTES:
+            db.execute('UPDATE works SET published_at=COALESCE(published_at,?) WHERE id=?', (now(), work_id))
+        return state, count
+
+
 def button(entry, user_id):
     if not can_vote(entry, user_id):
         return None

@@ -7693,6 +7693,54 @@ async def _add_curator_button(entry, user_id, keyboard):
         keyboard.setdefault('inline_keyboard', []).insert(0, [button])
 
 
+# curator.RATE_CALLBACK_PREFIX, spelled out: the router must not need curator to route
+# around it when it failed to load. Pinned against the real value by a test.
+CURATOR_RATE_CALLBACK_PREFIX = 'crate'
+CURATOR_RECEIPT_TEXT = 'Работа принята.'
+
+
+CURATOR_RATE_THANKS = 'Спасибо, ваш голос учтён.'
+CURATOR_RATE_ALREADY = 'Ваш голос уже учтён.'
+
+
+async def handle_curator_rate_callback(api, callback: dict, entry: str | None, log=print) -> None:
+    """A medal from the buttons under «Работа принята.» in the chat. Counted by the rating
+    card's rules (curator.rate_from_chat: once, never changed, not one's own work). The
+    rater alone sees a popup -- thanks, or that their vote is already in -- and never which
+    medal; nothing goes to the chat but the message's «Оценили: N чел.»."""
+    async def answer(text=None):
+        try:
+            await api.answer_callback_query(callback.get('id'), text=text)
+        except Exception as e:
+            log(f'[bot_listener] failed to answer a chat rating: {e}')
+
+    parts = (callback.get('data') or '').split(':')
+    if not entry or not hall_available() or len(parts) != 3 or not parts[2].isdigit() \
+            or not re.fullmatch(r'-?\d{1,20}', parts[1]):
+        await answer()
+        return
+    try:
+        state, count = await asyncio.to_thread(
+            curator.rate_from_chat, entry, (callback.get('from') or {}).get('id'), parts[1], int(parts[2]))
+    except (PermissionError, ValueError):
+        await answer()        # one's own work, a work gone, a made-up medal: nothing to say
+        return
+    except Exception:
+        log(f'[bot_listener] a chat rating failed:\n{traceback.format_exc()}')
+        await answer()
+        return
+    await answer(CURATOR_RATE_THANKS if state == 'recorded' else CURATOR_RATE_ALREADY)
+    message = callback.get('message') or {}
+    if state != 'recorded' or not message.get('message_id'):
+        return
+    try:
+        await api.edit_message_text(message['chat']['id'], message['message_id'],
+                                    f'{CURATOR_RECEIPT_TEXT}\nОценили: {count} чел.',
+                                    reply_markup=message.get('reply_markup'))
+    except Exception as e:
+        log(f'[bot_listener] could not update the rating count: {e}')
+
+
 async def handle_curator_command(api, cfg, message, entry, bot_username=None, log=print, *, target=None):
     chat = message.get('chat') or {}
     url = _hall_page_url(cfg)
@@ -14753,6 +14801,8 @@ async def _dispatch_update(
                 api, telethon_client, cfg, tz, callback, home_chat_ref, bot_username,
                 background_tasks, log=log,
             )
+        elif callback_data.startswith(f"{CURATOR_RATE_CALLBACK_PREFIX}:"):
+            await handle_curator_rate_callback(api, callback, home_chat_ref, log=log)
         elif callback_data.startswith('curator:'):
             actor = callback.get('from') or {}
             message = callback.get('message') or {}

@@ -1514,6 +1514,16 @@ shared persistent `DATA_DIR`. The background importer applies the migration and 
 older history automatically; do not manually edit or clear production databases. No
 external service or account changes are required.
 
+### Rating straight from the chat
+
+Under the bot's «Работа принята.» reply to a new `#япокрасил` post, beneath «Оценить работу»,
+are four medal buttons (🎨 Без медали · 🥉 Бронза · 🥈 Серебро · 🥇 Золото). A press is a vote by
+the rating card's rules (`curator.rate_from_chat`: once, never changed, not one's own work,
+only an eligible work; the fifth publishes the rating). The rater alone sees a popup —
+«Спасибо, ваш голос учтён.», or «Ваш голос уже учтён.» — never which medal; the chat sees only
+the message's «Оценили: N чел.», updated on each new vote (it counts card votes too, as of the
+latest press). Works received before this have no buttons.
+
 ### Comments under works
 
 Every work on the hall — a `#япокрасил` portfolio work and every contest work — has

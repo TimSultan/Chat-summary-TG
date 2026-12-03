@@ -76,7 +76,10 @@ async def capture_live(client, entity, entry, message, cfg, log=print, *, api=No
         await bot.send_message(utils.get_peer_id(entity), 'Работа принята.',
             reply_to_message_id=reply_id, parse_mode=None, reply_markup={'inline_keyboard': [[{
                 'text': 'Оценить работу',
-                'url': f'https://t.me/{username}?start={curator.work_token(entry, work_id)}'}]]})
+                'url': f'https://t.me/{username}?start={curator.work_token(entry, work_id)}'}],
+                # A medal straight from the chat, without opening anything (bot_listener's
+                # handle_curator_rate_callback): the card above stays for a closer look.
+                *curator.rate_buttons(work_id)]})
     try:
         if api is not None:
             await deliver(api)
