@@ -578,6 +578,14 @@ const work=id=>({id,author:{name:'Artist',key:'100'},photos:['photo.jpg'],posted
   const onward=bar.querySelectorAll('button').find(x=>x.children.includes('Следующая работа →'));
   await onward.onclick();
   assert.deepEqual(calls[1],['queue',undefined]);
+  // Not a member of Папка художников: the reason and the way in, no medals.
+  calls=[];
+  results=[{pending:2,work:work('blocked'),rate_block:'Голосовать могут только участники',join_url:'https://t.me/papkahudojnicov'}];
+  root=h('main',{},await screenCurator());
+  const blockedBar=root.querySelectorAll('section').find(x=>x.class==='reviewRating');
+  assert(!blockedBar.querySelectorAll('button').some(x=>x['data-level']!==undefined));
+  assert(JSON.stringify(blockedBar.children).includes('Голосовать могут только участники'));
+  assert(blockedBar.querySelectorAll('a').some(x=>x.href==='https://t.me/papkahudojnicov'));
   for (const state of ['self','rated','unavailable']) {
     calls=[];replaced='';
     results=[{pending:null,work:state==='unavailable'?null:work('target'),target_state:state}, {pending:0,work:null}];

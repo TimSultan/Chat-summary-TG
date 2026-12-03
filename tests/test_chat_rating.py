@@ -8,7 +8,14 @@ from unittest.mock import AsyncMock, patch
 
 import bot_listener
 import curator
+import hall_web
+import vote_eligibility
+import vote_web
+from tests.async_case import AsyncTestCase
 from tests.test_curator import CHAT, Store
+from tests.test_vote_web import BOT_TOKEN, _init_data
+
+OUTSIDER = vote_eligibility.Verdict(is_member=False, reason=vote_eligibility.NOT_A_MEMBER)
 
 
 MARKUP = {'inline_keyboard': [[{'text': 'Оценить работу', 'url': 'https://t.me/testbot?start=x'}], *curator.rate_buttons('100')]}
@@ -18,6 +25,10 @@ class Chat(Store):
     def setUp(self):
         self.setup_store()
         self.add()                      # work 100 by author 100
+        # Everybody here is a member of Папка художников unless a test says otherwise.
+        self.verdict = patch.object(bot_listener, '_vote_verdict', AsyncMock(return_value=vote_eligibility.ALLOWED))
+        self.verdict.start()
+        self.addCleanup(self.verdict.stop)
 
     def press(self, user, data, popup=None):
         """Sends one button press through the bot's own update router; checks the popup the
@@ -81,6 +92,17 @@ class ChatRatingTests(Chat, unittest.TestCase):
             self.assertIsNone(self.press(user, data), data)
         self.assertEqual(self.votes(), [])
 
+    def test_only_a_member_of_papka_hudozhnikov_rates_from_the_chat(self):
+        bot_listener._vote_verdict.return_value = OUTSIDER
+        self.assertIsNone(self.press(16, 'crate:100:8', OUTSIDER.message()))
+        self.assertEqual(self.votes(), [])
+        too_new = vote_eligibility.Verdict(is_member=True, reason=vote_eligibility.TOO_NEW)
+        bot_listener._vote_verdict.return_value = too_new
+        self.assertIsNone(self.press(16, 'crate:100:8', too_new.message()))
+        self.assertEqual(self.votes(), [])
+        # Asked about the presser, in Папка художников (cfg.vote_member_chat, else the chat).
+        self.assertEqual(bot_listener._vote_verdict.call_args.args[3], {'id': 16})
+
     def test_the_fifth_medal_publishes_the_rating(self):
         for user in range(1, 6):
             self.press(user, 'crate:100:8', 'Спасибо, ваш голос учтён.')
@@ -100,6 +122,55 @@ class ChatRatingTests(Chat, unittest.TestCase):
             self.press(16, 'crate:100:4', 'Спасибо, ваш голос учтён.')
         self.assertTrue(seen and seen[0] != loop_thread)
 
+
+
+class CardSubscriberTests(Store, AsyncTestCase):
+    """The rating card on the board follows the same rule."""
+
+    async def asyncSetUp(self):
+        self.setup_store()
+        self.add()
+        self.asked = []
+
+        async def eligibility(user):
+            self.asked.append(user['id'])
+            return OUTSIDER if user['id'] == 16 else vote_eligibility.ALLOWED
+
+        app = vote_web.create_app(SimpleNamespace(telegram_bot_token=BOT_TOKEN), CHAT, lambda u: False,
+            log=lambda *_: None, eligibility=eligibility,
+            attach=lambda a: hall_web.attach(a, CHAT, log=lambda *_: None))
+        from aiohttp.test_utils import TestClient, TestServer
+        self.client = TestClient(TestServer(app))
+        await self.client.start_server()
+
+    async def asyncTearDown(self):
+        await self.client.close()
+
+    def stored(self):
+        with curator.database(CHAT) as db:
+            return (db.execute('SELECT COUNT(*) FROM votes').fetchone()[0],
+                    db.execute('SELECT COUNT(*) FROM comments').fetchone()[0])
+
+    async def test_an_outsider_sees_why_and_cannot_rate(self):
+        response = await self.client.get('/hall/api/curator/queue', headers={'X-Telegram-Init-Data': _init_data(16)})
+        data = await response.json()
+        self.assertEqual((data['work']['id'], data['rate_block'], data['join_url']),
+                         ('100', OUTSIDER.message(), vote_eligibility.JOIN_URL))
+        response = await self.client.post('/hall/api/curator/queue', json={
+            'init_data': _init_data(16), 'work_id': '100', 'level': 8, 'comment': {'text': 'Класс'}})
+        self.assertEqual(response.status, 403)
+        self.assertEqual((await response.json())['error'], OUTSIDER.message())
+        self.assertEqual(self.stored(), (0, 0))          # neither the medal nor its comment
+
+    async def test_a_member_rates_and_is_not_asked_again_for_every_medal(self):
+        self.add('101', color='blue')
+        for work_id in ['100', '101']:
+            response = await self.client.post('/hall/api/curator/queue', json={
+                'init_data': _init_data(17), 'work_id': work_id, 'level': 6})
+            self.assertEqual(response.status, 200)
+            self.assertNotIn('rate_block', await response.json())
+        self.assertEqual(self.stored(), (2, 0))
+        self.assertEqual(self.asked, [17])
 
 if __name__ == '__main__':
     unittest.main()

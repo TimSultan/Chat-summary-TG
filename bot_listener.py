@@ -7703,11 +7703,14 @@ CURATOR_RATE_THANKS = 'Спасибо, ваш голос учтён.'
 CURATOR_RATE_ALREADY = 'Ваш голос уже учтён.'
 
 
-async def handle_curator_rate_callback(api, callback: dict, entry: str | None, log=print) -> None:
-    """A medal from the buttons under «Работа принята.» in the chat. Counted by the rating
-    card's rules (curator.rate_from_chat: once, never changed, not one's own work). The
-    rater alone sees a popup -- thanks, or that their vote is already in -- and never which
-    medal; nothing goes to the chat but the message's «Оценили: N чел.»."""
+async def handle_curator_rate_callback(api, callback: dict, entry: str | None, log=print, *,
+                                       telethon_client=None, cfg=None, known_chat_ids=None) -> None:
+    """A medal from the buttons under «Работа принята.» in the chat. Only a member of Папка
+    художников for at least a day may give one -- the weekly vote's rule (_vote_verdict).
+    Counted by the rating card's rules (curator.rate_from_chat: once, never changed, not
+    one's own work). The rater alone sees a popup -- thanks, that their vote is already in,
+    or why it cannot be taken -- and never which medal; nothing goes to the chat but the
+    message's «Оценили: N чел.»."""
     async def answer(text=None):
         try:
             await api.answer_callback_query(callback.get('id'), text=text)
@@ -7718,6 +7721,12 @@ async def handle_curator_rate_callback(api, callback: dict, entry: str | None, l
     if not entry or not hall_available() or len(parts) != 3 or not parts[2].isdigit() \
             or not re.fullmatch(r'-?\d{1,20}', parts[1]):
         await answer()
+        return
+    member_chat = getattr(cfg, 'vote_member_chat', None) or entry
+    verdict = await _vote_verdict(api, telethon_client, member_chat, callback.get('from') or {},
+                                  known_chat_ids if known_chat_ids is not None else {}, log=log)
+    if not verdict.can_vote:
+        await answer(verdict.message())
         return
     try:
         state, count = await asyncio.to_thread(
@@ -14802,7 +14811,8 @@ async def _dispatch_update(
                 background_tasks, log=log,
             )
         elif callback_data.startswith(f"{CURATOR_RATE_CALLBACK_PREFIX}:"):
-            await handle_curator_rate_callback(api, callback, home_chat_ref, log=log)
+            await handle_curator_rate_callback(api, callback, home_chat_ref, log=log, telethon_client=telethon_client,
+                                               cfg=cfg, known_chat_ids=known_chat_ids)
         elif callback_data.startswith('curator:'):
             actor = callback.get('from') or {}
             message = callback.get('message') or {}

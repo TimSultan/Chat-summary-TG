@@ -885,6 +885,7 @@ PAGE_HTML = r"""<!doctype html>
   .reviewReacts {margin-top:10px}
   .reviewReacts .lbReacts {gap:6px}
   .reviewVerdict {font-weight:700;margin:0 0 8px}
+  .joinLink {display:block;text-align:center;margin-bottom:8px;color:#fff}
   .reviewRating .sheetForm {padding:0 0 8px;border-top:0}
   @media(max-width:640px) {.reviewPhotos {height:46vh}}
 </style>
@@ -1422,7 +1423,7 @@ function paintedCard(work, list, index) {
 
 function curatorRules() {
   return h('details',{class:'ratingPanel',style:'margin-top:18px'},h('summary',{},'Как работают оценки и медали'),
-    h('p',{},'Оценивать работы могут все авторизованные участники Telegram. Каждый голосует за работу один раз; свои работы оценивать нельзя. В очередь входят подходящие оригинальные #япокрасил с изображениями за всё время, от новых к старым.'),
+    h('p',{},'Оценивать работы могут участники Папки художников, которые состоят в ней не меньше суток, — на доске и кнопками в чате. Каждый голосует за работу один раз; свои работы оценивать нельзя. В очередь входят подходящие оригинальные #япокрасил с изображениями за всё время, от новых к старым.'),
     h('p',{},'Оценивайте мастерство, подачу, творческую идею и общее впечатление. Уровни: без медали — 0, бронза — 4, серебро — 6, золото — 8. После 5 подтверждённых оценок результат публикуется; последующие оценки его пересчитывают. От 10 оценок одна самая низкая исключается, если отличается от остальных.'),
     h('p',{},'Реакции и комментарии к исходному посту добавляют до 2 баллов — одного уровня медали. Бонус = минимум из 2 и числа реакций и комментариев / (5 + 2 × средняя оценка). Для высокой оценки бонус набрать сложнее. Пороги медалей: бронза 4+, серебро 6+, золото 8+. Активность обновляется в фоне каждые 5 минут.'),
     h('p',{},'Рейтинг покраса в профиле — среднее оценённых работ. Звания: начинающий, художник (4+), эксперт (6+), мастер (8+). Эти медали и звания считаются отдельно от итогов недели и месяца.'),
@@ -1612,6 +1613,8 @@ async function screenCurator(target) {
     }
     // The work's comments, right on the card -- no button to open them.
     const decided=data.target_state==='self' || data.target_state==='rated';
+    // Not (yet) a member of Папка художников: why, the way to join, and a fresh check.
+    const blocked=!decided && data.rate_block;
     const talk={work,inline:true,limit:5,list:h('div',{class:'reviewTalkList'}),title:h('h3',{},'Комментарии'),
       error:h('p',{class:'error',role:'alert'})};
     drawComments(talk,data.comments || {count:0,comments:[]});
@@ -1645,8 +1648,12 @@ async function screenCurator(target) {
         h('div',{class:'reviewPhotoBox'},photos,work.photos.length>1 ? count : null),
         caption,
         h('div',{class:'reviewReacts'},reactionRow(work)),
-        h('section',{class:'reviewTalk'},talk.title,talk.list,decided ? null : talk.error),
-        decided
+        h('section',{class:'reviewTalk'},talk.title,talk.list,decided || blocked ? null : talk.error),
+        blocked
+          ? h('section',{class:'reviewRating'},h('p',{class:'reviewVerdict'},data.rate_block),
+              h('a',{class:'confirmRating joinLink',href:data.join_url,target:'_blank',rel:'noopener'},'Вступить в Папку художников'),
+              commentForm(talk),others('Я вступил — проверить снова'))
+          : decided
           // Rated (just now, or before): the bar is for a comment and the way on.
           ? h('section',{class:'reviewRating'},h('p',{class:'reviewVerdict'},verdict),commentForm(talk),
               others(data.target_state==='rated' && data.pending!==null ? 'Следующая работа →' : 'К остальным работам','confirmRating confirmNext'))

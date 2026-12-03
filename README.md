@@ -1432,8 +1432,12 @@ mirror is off. Tests: `tests/test_site_mirror.py`.
 
 ### Work ratings and personal portfolios for `#япокрасил`
 
-**Оценить работы** (`/hall#/curator`) is available to every participant authenticated
-with verified Telegram initData. The four medals and the confirm button sit in one bar pinned
+**Оценить работы** (`/hall#/curator`) — and the medal buttons in the chat — are for members
+of Папка художников of at least a day, the weekly vote's rule (`vote_eligibility`), signed in
+with verified Telegram initData. Anybody else sees why, a «Вступить в Папку художников» link
+and «Я вступил — проверить снова»; their medal (and a comment sent with it) is refused before
+anything is written. A member found allowed is not asked again for ten minutes; a refusal is
+never kept. Comments and reactions stay open to every signed user. The four medals and the confirm button sit in one bar pinned
 to the bottom of the screen, so a long queue never needs scrolling to vote. The page reads
 initData from Telegram's launch fragment itself and never waits for telegram.org's script:
 where that script is slow or blocked, the private screens used to load forever. **Оценки работ** (`/hall#/rated`) shows published
@@ -1517,7 +1521,9 @@ external service or account changes are required.
 ### Rating straight from the chat
 
 Under the bot's «Работа принята.» reply to a new `#япокрасил` post, beneath «Оценить работу»,
-are four medal buttons (🎨 Без медали · 🥉 Бронза · 🥈 Серебро · 🥇 Золото). A press is a vote by
+are four medal buttons (🎨 Без медали · 🥉 Бронза · 🥈 Серебро · 🥇 Золото). Only a member of Папка
+художников of at least a day may use them (`_vote_verdict`; anybody else gets the refusal in
+the popup). A press is a vote by
 the rating card's rules (`curator.rate_from_chat`: once, never changed, not one's own work,
 only an eligible work; the fifth publishes the rating). The rater alone sees a popup —
 «Спасибо, ваш голос учтён.», or «Ваш голос уже учтён.» — never which medal; the chat sees only

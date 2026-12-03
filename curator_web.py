@@ -7,10 +7,37 @@ import time
 from aiohttp import web
 
 import curator
+import vote_eligibility
 import work_comments
 
 
+# A subscriber found allowed is not asked about again for this long: rating a run of
+# works should not cost a Telegram round trip per medal. Refusals are never kept, so
+# somebody who has just joined is let in on their next try.
+ALLOWED_FOR = 600
+
+
 def attach(app, entry, prefix, link_base):
+    allowed_until = {}
+
+    async def rating_block(request, user):
+        """None when this person may rate works; otherwise what they are told. The rule is
+        the weekly vote's: a member of Папка художников for at least a day."""
+        from vote_web import _ELIGIBILITY_KEY
+        if allowed_until.get(user['id'], 0) > time.monotonic():
+            return None
+        check = request.app.get(_ELIGIBILITY_KEY)
+        if check is None:
+            return None
+        try:
+            verdict = await check(user)
+        except Exception:
+            return 'Не получилось проверить, состоите ли вы в Папке художников. Попробуйте ещё раз чуть позже.'
+        if verdict.can_vote:
+            allowed_until[user['id']] = time.monotonic() + ALLOWED_FOR
+            return None
+        return verdict.message()
+
     async def respond(request, operation, private=False):
         started = time.perf_counter()
         def build():
@@ -51,6 +78,11 @@ def attach(app, entry, prefix, link_base):
             if not isinstance(body, dict):
                 raise web.HTTPBadRequest()
         user = await _authenticate(request, body)
+        block = await rating_block(request, user)
+        if block and body is not None and 'level' in body:
+            # Refused before anything is written: neither the medal nor its comment.
+            return web.json_response({'error': block, 'join_url': vote_eligibility.JOIN_URL}, status=403,
+                                     headers={'Cache-Control': 'no-store'})
         link = await link_base(request)
         vote = (str(body.get('work_id', '')), body.get('level')) if body is not None else None
         target = request.query.get('target') if body is None else None
@@ -65,8 +97,11 @@ def attach(app, entry, prefix, link_base):
                     raise ValueError('Некорректный комментарий.')
                 if isinstance(note.get('text'), str) and note['text'].strip():
                     work_comments.add(entry, 'p' + vote[0], user, note['text'], note.get('anonymous', False), base=prefix)
-            return curator.queue(entry, user['id'], prefix, link, vote, target,
+            data = curator.queue(entry, user['id'], prefix, link, vote, target,
                                  stay=body is not None and body.get('stay') is True)
+            if block and data.get('work'):
+                data.update(rate_block=block, join_url=vote_eligibility.JOIN_URL)
+            return data
         return await respond(request, rate, private=True)
 
     async def preferences(request):

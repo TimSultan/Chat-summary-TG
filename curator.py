@@ -136,7 +136,9 @@ def is_curator(entry, user_id, snapshot=None):
 
 
 def can_vote(entry, user_id):
-    """All authenticated participants can rate; legacy deployment flags are ignored."""
+    """Any signed Telegram user passes here; legacy deployment flags are ignored. Rating
+    itself is for members of Папка художников of at least a day -- the weekly vote's rule,
+    checked by the callers that can ask Telegram (curator_web, bot_listener)."""
     return str(user_id).isdecimal() and int(user_id) > 0
 
 
