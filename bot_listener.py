@@ -206,12 +206,13 @@ try:
     import hall_web
     import curator
     import curator_ingest
+    import rater_report
     # The month's rounds are built from the hall's records of the weeks, so they stand or
     # fall with it.
     import vote_monthly
 except Exception:  # noqa: BLE001
     HALL_IMPORT_ERROR = traceback.format_exc()
-    hall_of_fame = hall_web = vote_monthly = None
+    hall_of_fame = hall_web = vote_monthly = rater_report = None
 try:
     if SEABATTLE_ENABLED:
         import seabattle
@@ -8185,6 +8186,53 @@ async def handle_backup_command(api: TelegramBotAPI, telethon_client, message: d
         await reply(problem)
 
 
+# "/raters" -- how the participants rate #япокрасил works (rater_report.py): each rater's
+# average medal, their split, how far they sit from the others on the same works, and the
+# ones who give the same medal almost every time. DM-only, and only for a real chat
+# administrator or the owner -- the gate of "/backup" and "/votelog": it says who rated
+# how. Kept out of the command menus, like the other admin-only commands.
+RATERS_COMMANDS = ("/raters", "/оценщики")
+
+
+async def handle_raters_command(api: TelegramBotAPI, telethon_client, message: dict, entry: str | None,
+                                log=print) -> None:
+    chat = message["chat"]
+    user = message.get("from") or {}
+
+    async def reply(text: str):
+        try:
+            await api.send_message(chat["id"], text, reply_to_message_id=message.get("message_id"), parse_mode=None)
+        except Exception as e:
+            log(f"[bot_listener] failed to send the raters reply: {e}")
+
+    if chat.get("type") != "private":
+        await reply("Статистика оценщиков — только в личке с ботом.")
+        return
+    if rater_report is None:
+        await reply("Оценки работ сейчас недоступны — чиню.")
+        return
+    admin_chat_id = await _resolve_chat_id(telethon_client, entry, {}, log=log) if entry else None
+    if admin_chat_id is None or not await _is_chat_admin_or_privileged(api, admin_chat_id, user):
+        await reply("Статистику оценщиков видят только администраторы чата.")
+        return
+    try:
+        messages, table = await asyncio.to_thread(rater_report.build, entry)
+    except Exception:
+        log(f"[bot_listener] the raters report failed:\n{traceback.format_exc()}")
+        await reply("Не получилось собрать статистику — смотри логи.")
+        return
+    for text in messages:
+        await reply(text)
+    if table:
+        with tempfile.TemporaryDirectory(prefix="raters-") as folder:
+            path = Path(folder) / "оценщики.csv"
+            path.write_text(table, encoding="utf-8-sig")   # with a BOM, so Excel reads the Cyrillic
+            try:
+                await api.send_document_file(chat["id"], path, caption="Все оценщики со всеми цифрами")
+            except Exception as e:
+                log(f"[bot_listener] sending the raters table failed: {e}")
+
+
 # "/votelog" -- an administrators' read of the vote audit log (vote_audit.py): where the
 # current /vote poll's votes came from and who cast them, so a work pulling a suspicious
 # count can be checked against how organic those votes look. DM-only, and only for a real
@@ -15387,6 +15435,15 @@ async def _dispatch_update(
         task = asyncio.create_task(
             handle_hall_command(api, telethon_client, cfg, message, hall_entry, bot_username, log=log)
         )
+        background_tasks.add(task)
+        task.add_done_callback(background_tasks.discard)
+        return
+
+    if any(re.match(rf"^{re.escape(c)}(?:\s|$)", command_text, re.IGNORECASE) for c in RATERS_COMMANDS):
+        raters_entry = _stats_entry_for(chat, matched_entry, home_chat_ref)
+        if raters_entry is None:
+            return
+        task = asyncio.create_task(handle_raters_command(api, telethon_client, message, raters_entry, log=log))
         background_tasks.add(task)
         task.add_done_callback(background_tasks.discard)
         return

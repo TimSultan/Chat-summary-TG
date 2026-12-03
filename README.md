@@ -303,7 +303,7 @@ DM-only, and gated on being an administrator of the home chat or a hardcoded del
 >
 > **Рассылка** — `/broadcast` · `/vote люди`
 > **Чат и посты** — `/send` · `/preview` · `/buttons` · `/viacleaner`
-> **Голосования** — `/vote` · `/vote2` · `/vote3` · `/backup` · `/votelog`
+> **Голосования** — `/vote` · `/vote2` · `/vote3` · `/backup` · `/votelog` · `/raters`
 > **Участники** — `/badge` · `/badgeadmin` · `/weekwinner` · `/deletepokras` · `/banuser` · `/unbanuser`
 > **Дерево** — `/plant` · `/plantreminder` · `/replant`
 > **Игра** — `/arenanews`
@@ -1564,6 +1564,24 @@ drag with a mouse — because Telegram's Android WebView has page zoom switched 
 is `touch-action: pan-x`, so the page never pinch-zooms instead, and while a photo is zoomed
 the strip stops scrolling, so one finger moves the photo. Telegram's swipe-down-to-close
 (7.7+) is off while the viewer is open.
+
+### `/raters` — how the participants rate works (administrators only)
+
+`/raters` (or `/оценщики`), in the DM with the bot, for a real administrator of the chat or
+the owner — the gate of `/backup` and `/votelog`; elsewhere it says it is DM-only, and to
+anybody else that it is for administrators. It is not in the command menus. The answer
+(`rater_report.py` over `curator.voter_stats`, one read of the store, in a worker thread):
+
+- a summary: how many people rated, how many ratings, the overall average medal level
+  (🎨 0 · 🥉 4 · 🥈 6 · 🥇 8);
+- **⚠️ Ставят одно и то же**: everyone with at least `curator.OUTLIER_MIN_VOTES` (10)
+  ratings of which `OUTLIER_SAME_SHARE` (90%) or more are one medal;
+- every rater, most ratings first: count, average, the split by medal and «к остальным» —
+  how much higher (+) or lower (−) they rate than the other raters of the same works;
+- a CSV with every number.
+
+People are named from the bot's user list, then from portfolio authors and signed
+comments (never anonymous ones); anyone else shows as «id N».
 
 ### Keeping the history — votes, entrants and photos are never lost
 

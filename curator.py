@@ -486,6 +486,59 @@ def top_artists(entry, base='/hall'):
     return ranked
 
 
+OUTLIER_MIN_VOTES = 10     # below this, a run of the same medal says little
+OUTLIER_SAME_SHARE = 0.9   # this share of one medal or more is "always the same"
+
+
+def voter_stats(entry):
+    """How each person rates works, from every confirmed vote: how many, their average
+    medal level (0 · 4 · 6 · 8), how many of each, the share of their most used one, and
+    how far they sit from the other voters on the same works (their level minus the
+    others' average there, averaged over the works someone else rated too). `same` marks
+    the ones who give one medal almost always (OUTLIER_*). Most votes first. One read."""
+    if not (hall._hall_dir() / hall._key(entry) / 'curator.sqlite3').exists():
+        return []
+    with database(entry) as db:
+        rows = db.execute('SELECT work_id, user_id, level FROM votes').fetchall()
+    by_work = {}
+    for row in rows:
+        by_work.setdefault(row['work_id'], []).append((row['user_id'], row['level']))
+    voters = {}
+    for given in by_work.values():
+        total = sum(level for _, level in given)
+        for user_id, level in given:
+            voter = voters.setdefault(user_id, {'levels': {level: 0 for level in LEVELS}, 'gaps': []})
+            voter['levels'][level] += 1
+            if len(given) > 1:
+                voter['gaps'].append(level - (total - level) / (len(given) - 1))
+    result = []
+    for user_id, voter in voters.items():
+        votes = sum(voter['levels'].values())
+        top = max(voter['levels'], key=lambda level: (voter['levels'][level], level))
+        share = voter['levels'][top] / votes
+        result.append(dict(
+            user_id=user_id, votes=votes,
+            average=round(sum(level * n for level, n in voter['levels'].items()) / votes, 2),
+            levels=dict(voter['levels']), top=top, top_share=round(share, 3),
+            bias=round(sum(voter['gaps']) / len(voter['gaps']), 2) if voter['gaps'] else None,
+            same=votes >= OUTLIER_MIN_VOTES and share >= OUTLIER_SAME_SHARE))
+    result.sort(key=lambda v: (-v['votes'], v['user_id']))
+    return result
+
+
+def known_names(entry):
+    """{user id: (name, @tag)} from the portfolio's authors and from signed comments (never
+    an anonymous one) -- a fallback for naming voters. The newest spelling wins."""
+    if not (hall._hall_dir() / hall._key(entry) / 'curator.sqlite3').exists():
+        return {}
+    with database(entry) as db:
+        names = {r['user_id']: (r['name'], r['username']) for r in db.execute(
+            'SELECT user_id, name, username FROM comments WHERE anonymous=0 ORDER BY id')}
+        names.update({r['author_id']: (r['name'], r['username']) for r in db.execute(
+            'SELECT author_id, name, username FROM works ORDER BY julianday(posted_at)')})
+        return names
+
+
 def painters(entry, base='/hall'):
     """Discoverable portfolios for artists who have never entered a contest."""
     if not (hall._hall_dir() / hall._key(entry) / 'curator.sqlite3').exists():
