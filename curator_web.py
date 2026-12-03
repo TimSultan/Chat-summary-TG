@@ -28,10 +28,16 @@ def attach(app, entry, prefix, link_base):
 
     async def gallery(request):
         month = request.query.get('month')
-        if month and not re.fullmatch(r'\d{4}-(?:0[1-9]|1[0-2])', month):
+        if month and month != curator.ALL_TIME and not re.fullmatch(r'\d{4}-(?:0[1-9]|1[0-2])', month):
+            raise web.HTTPBadRequest()
+        sort = request.query.get('sort', 'new')
+        if sort not in curator.SORTS:
             raise web.HTTPBadRequest()
         link = await link_base(request)
-        return await respond(request, lambda: curator.gallery(entry, prefix, link, month))
+        return await respond(request, lambda: curator.gallery(entry, prefix, link, month, sort=sort))
+
+    async def top(request):
+        return await respond(request, lambda: {'artists': curator.top_artists(entry, prefix)})
 
     async def queue(request):
         from vote_web import _authenticate
@@ -106,6 +112,7 @@ def attach(app, entry, prefix, link_base):
         web.get(prefix + '/api/curator/profile', profile),
         web.post(prefix + '/api/curator/profile', profile),
         web.get(prefix + '/api/curator/gallery', gallery),
+        web.get(prefix + '/api/curator/top', top),
         web.get(prefix + '/api/curator/queue', queue),
         web.post(prefix + '/api/curator/queue', queue),
         web.post(prefix + '/api/curator/preferences', preferences),

@@ -1,0 +1,171 @@
+"""«Оценки работ» sorted by date or rating, for a month or all time, and the «Художники»
+board by the average rating of rated #япокрасил works."""
+
+import json
+import re
+import shutil
+import subprocess
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from aiohttp.test_utils import TestClient, TestServer
+
+import curator
+import hall_web
+import vote_web
+from tests.async_case import AsyncTestCase
+from tests.test_curator import CHAT, Store
+from tests.test_vote_web import BOT_TOKEN
+
+
+class Boards(Store):
+    def rated(self, work_id, author, posted, levels):
+        """A work with these five (or more) votes, so its rating is published."""
+        # A colour of its own: the same picture from the same author is one work (a repost).
+        self.add(work_id, author=author, posted=posted, color=(int(work_id) % 256, 90, 40))
+        for voter, level in enumerate(levels, start=500):
+            curator.queue(CHAT, voter, vote=(work_id, level))
+
+    def setup_boards(self):
+        self.setup_store()
+        self.rated('201', 30, '2026-10-01T12:00:00+00:00', [8, 8, 8, 6, 6])   # 7.2
+        self.rated('202', 40, '2026-10-02T12:00:00+00:00', [6, 6, 4, 4, 4])   # 4.8
+        self.rated('203', 40, '2026-11-03T12:00:00+00:00', [8, 8, 8, 8, 8])   # 8.0
+        self.rated('204', 50, '2026-11-04T12:00:00+00:00', [8, 8, 8, 8, 8])   # 8.0
+        self.add('205', author=60, posted='2026-11-05T12:00:00+00:00', color='green')   # unrated
+
+
+class GalleryOrderTests(Boards, unittest.TestCase):
+    def setUp(self):
+        self.setup_boards()
+
+    def ids(self, **kwargs):
+        return [w['id'] for w in curator.gallery(CHAT, **kwargs)['works']]
+
+    def test_a_month_newest_first_or_best_first(self):
+        self.assertEqual(self.ids(month='2026-11'), ['204', '203'])
+        # Equal scores keep the newest first.
+        self.assertEqual(self.ids(month='2026-11', sort='rating'), ['204', '203'])
+        self.assertEqual(self.ids(month='2026-10', sort='rating'), ['201', '202'])
+
+    def test_all_time_takes_every_rated_month(self):
+        self.assertEqual(self.ids(month='all'), ['204', '203', '202', '201'])
+        self.assertEqual(self.ids(month='all', sort='rating'), ['204', '203', '201', '202'])
+        data = curator.gallery(CHAT, month='all')
+        self.assertEqual((data['month'], data['total']), ('all', 4))
+        self.assertNotIn('all', data['months'])
+
+    def test_all_time_sends_only_the_first_few(self):
+        with patch.object(curator, 'ALL_TIME_LIMIT', 2):
+            data = curator.gallery(CHAT, month='all', sort='rating')
+        self.assertEqual(([w['id'] for w in data['works']], data['total']), (['204', '203'], 4))
+
+    def test_a_portfolio_is_still_every_work_of_its_author(self):
+        self.assertEqual(self.ids(author=40), ['203', '202'])
+        self.assertEqual(self.ids(author=60), ['205'])
+
+
+class TopArtistTests(Boards, unittest.TestCase):
+    def setUp(self):
+        self.setup_boards()
+
+    def test_ranked_by_average_then_by_rated_works(self):
+        top = curator.top_artists(CHAT)
+        self.assertEqual([(a['key'], a['score'], a['works'], a['rank']) for a in top], [
+            ('50', 8.0, 1, 'Мастер'), ('30', 7.2, 1, 'Эксперт'), ('40', 6.4, 2, 'Эксперт')])
+        self.assertEqual(top[0]['avatar'], '/hall/avatar/50')
+        # The same average a profile shows.
+        self.assertEqual(curator.artist_score(curator.gallery(CHAT, author=40)['works'])['score'], 6.4)
+
+    def test_a_tie_goes_to_more_rated_works(self):
+        self.rated('206', 50, '2026-11-06T12:00:00+00:00', [8, 8, 8, 8, 8])
+        self.rated('207', 70, '2026-11-07T12:00:00+00:00', [8, 8, 8, 8, 8])
+        self.assertEqual([a['key'] for a in curator.top_artists(CHAT)][:2], ['50', '70'])
+
+    def test_unrated_works_and_painters_are_left_out(self):
+        self.assertNotIn('60', [a['key'] for a in curator.top_artists(CHAT)])
+
+    def test_one_read_of_the_store(self):
+        with patch('curator.database', wraps=curator.database) as connections:
+            curator.top_artists(CHAT)
+            self.assertEqual(connections.call_count, 1)
+
+
+class BoardApiTests(Boards, AsyncTestCase):
+    async def asyncSetUp(self):
+        self.setup_boards()
+        app = vote_web.create_app(SimpleNamespace(telegram_bot_token=BOT_TOKEN), CHAT, lambda u: False,
+            log=lambda *_: None, attach=lambda a: hall_web.attach(a, CHAT, log=lambda *_: None))
+        self.client = TestClient(TestServer(app))
+        await self.client.start_server()
+
+    async def asyncTearDown(self):
+        await self.client.close()
+
+    async def test_the_gallery_takes_a_period_and_an_order(self):
+        response = await self.client.get('/hall/api/curator/gallery?month=all&sort=rating')
+        self.assertEqual(response.status, 200)
+        self.assertIn('Server-Timing', response.headers)
+        data = await response.json()
+        self.assertEqual(([w['id'] for w in data['works']], data['sort']), (['204', '203', '201', '202'], 'rating'))
+        for query in ['sort=best', 'month=al', 'month=2026-13', 'month=all&sort=']:
+            response = await self.client.get('/hall/api/curator/gallery?' + query)
+            self.assertEqual(response.status, 400, query)
+
+    async def test_the_top_board_is_public(self):
+        response = await self.client.get('/hall/api/curator/top')
+        self.assertEqual(response.status, 200)
+        self.assertIn('Server-Timing', response.headers)
+        self.assertEqual([a['key'] for a in (await response.json())['artists']], ['50', '30', '40'])
+
+
+class BoardPageTests(unittest.TestCase):
+    def test_the_artists_screen_has_both_boards_as_links(self):
+        self.assertIn('[/^artists(?:\\/(rating))?$/, screenArtists, "artists"]', hall_web.PAGE_HTML)
+        self.assertIn('href: "#/artists/rating"', hall_web.PAGE_HTML)
+
+    def test_the_rated_screen_asks_for_its_order_and_remembers_it(self):
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('node is not available')
+        source = hall_web.PAGE_HTML.split('const RATED_SORT = "hall_rated_sort";', 1)[1].split('\nasync function screenProfile()', 1)[0]
+        script = r'''
+const assert=require('node:assert/strict');
+class Element {
+  constructor(tag,attrs,children) {this.tag=tag;this.value='';this.listeners={};this.cls=new Set((attrs.class||'').split(' '));
+    Object.assign(this,attrs);this.children=children.flat(Infinity).filter(x=>x!==null&&x!==false&&x!==undefined);
+    this.classList={toggle:(c,on)=>on?this.cls.add(c):this.cls.delete(c)};}
+  replaceChildren(...c) {this.children=c.flat(Infinity);}
+  setAttribute(k,v) {this[k]=v;}
+  addEventListener(type,fn) {this.listeners[type]=fn;}
+}
+const h=(tag,attrs,...children)=>new Element(tag,attrs||{},children);
+const store={};const localStorage={getItem:k=>k in store?store[k]:null,setItem:(k,v)=>{store[k]=v;}};
+const location={search:''},document={},BRAND='b',paintedCard=w=>h('article',{},w.id),emptyState=t=>h('p',{},t),curatorRules=()=>null;
+let calls=[];
+const curatorRequest=async(path)=>{calls.push(path);return {month:'2026-12',months:['2026-12','2026-11'],sort:'new',total:1,works:[{id:'1'}]};};
+const RATED_SORT="hall_rated_sort";
+''' + source + r'''
+(async()=>{
+  let nodes=await screenRated();
+  assert.deepEqual(calls,['gallery?sort=new']);
+  const controls=nodes.find(x=>x.class==='chips ratedControls');
+  const [picker,latest,best]=controls.children;
+  assert.equal(picker.children[0].value,'all');                 // «Всё время» first
+  picker.value='2026-12';                                      // what a real <select> reads from its selected option
+  best.onclick(); await new Promise(r=>setImmediate(r));
+  picker.value='all'; await picker.listeners.change();
+  assert.deepEqual(calls.slice(1),['gallery?month=2026-12&sort=rating','gallery?month=all&sort=rating']);
+  assert.equal(store.hall_rated_sort,'rating');
+  assert(best.cls.has('on') && !latest.cls.has('on'));
+  calls=[]; await screenRated();
+  assert.deepEqual(calls,['gallery?sort=rating']);              // remembered on this device
+})().catch(e=>{console.error(e);process.exitCode=1;});
+'''
+        result = subprocess.run([node, '-e', script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

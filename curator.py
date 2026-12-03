@@ -368,17 +368,28 @@ def button(entry, user_id):
     return {'text': f'🎖 Оценить работы ({count})', 'callback_data': f'curator:{user_id}'}
 
 
-def gallery(entry, base='/hall', link=None, month=None, author=None):
+ALL_TIME = 'all'
+ALL_TIME_LIMIT = 120   # «Всё время» sends the newest or the best this many, not the archive
+SORTS = ('new', 'rating')
+
+
+def gallery(entry, base='/hall', link=None, month=None, author=None, sort='new'):
+    """Published works of one month -- or of all time (month 'all', the first
+    ALL_TIME_LIMIT) -- newest first, or with sort 'rating' the highest score first. With
+    `author`, every work of that author, published or not (their portfolio)."""
     month = month or now()[:7]
     if not (hall._hall_dir() / hall._key(entry) / 'curator.sqlite3').exists():
-        return dict(month=month, months=[month], works=[], minimum=MIN_VOTES)
+        return dict(month=month, months=[] if month == ALL_TIME else [month], works=[], minimum=MIN_VOTES,
+                    sort=sort, total=0)
     with database(entry) as db:
         titles = stats._load_work_names(entry)['users']
         months = [r[0] for r in db.execute('SELECT DISTINCT month FROM works WHERE published_at IS NOT NULL AND NOT is_deleted(message_id) ORDER BY month DESC')]
-        if month not in months:
+        if month not in months and month != ALL_TIME:
             months = sorted(set(months + [month]), reverse=True)
         if author is not None:
             condition, parameters = 'NOT is_deleted(w.message_id) AND w.author_id=?', (author,)
+        elif month == ALL_TIME:
+            condition, parameters = 'NOT is_deleted(w.message_id) AND w.published_at IS NOT NULL', ()
         else:
             condition, parameters = 'NOT is_deleted(w.message_id) AND w.month=? AND w.published_at IS NOT NULL', (month,)
         rows = db.execute('SELECT w.* FROM works w WHERE ' + condition + ' ORDER BY julianday(posted_at) DESC,id DESC', parameters).fetchall()
@@ -388,7 +399,13 @@ def gallery(entry, base='/hall', link=None, month=None, author=None):
         works = [dict(_payload(r, votes.get(r['id'], []), base, link, full=True, titles=titles),
                       comments=talk.get('p' + str(r['id']), 0), reactions=react.get('p' + str(r['id']), []))
                  for r in rows]
-        return dict(month=month, months=months, works=works, minimum=MIN_VOTES)
+    if sort == 'rating':
+        # Stable: among equal scores the newest stays first.
+        works.sort(key=lambda w: w['rating']['score'] if w['rating'] else -1, reverse=True)
+    total = len(works)
+    if month == ALL_TIME and author is None:
+        works = works[:ALL_TIME_LIMIT]
+    return dict(month=month, months=months, works=works, minimum=MIN_VOTES, sort=sort, total=total)
 
 
 def comment_counts(db, keys):
@@ -423,13 +440,45 @@ def social_for(entry, keys):
         return comment_counts(db, keys), reaction_summary(db, keys)
 
 
+def rank_label(score):
+    return 'Мастер' if score >= 8 else 'Эксперт' if score >= 6 else 'Художник' if score >= 4 else 'Начинающий'
+
+
 def artist_score(works):
     rated = [w['rating']['score'] for w in works if w['rating']]
     if not rated:
         return None
     score = sum(rated) / len(rated)
-    rank = 'Мастер' if score >= 8 else 'Эксперт' if score >= 6 else 'Художник' if score >= 4 else 'Начинающий'
-    return dict(score=round(score, 2), rank=rank, works=len(rated))
+    return dict(score=round(score, 2), rank=rank_label(score), works=len(rated))
+
+
+def top_artists(entry, base='/hall'):
+    """Painters ranked by the average score of their rated works -- the same average as
+    each profile's «🎨 Мастер · 8.42 / 10»: the highest first, then the one with more rated
+    works, then by name. One read of the store."""
+    if not (hall._hall_dir() / hall._key(entry) / 'curator.sqlite3').exists():
+        return []
+    condition = 'NOT is_deleted(w.message_id) AND w.published_at IS NOT NULL'
+    with database(entry) as db:
+        rows = db.execute('SELECT w.id, w.author_id, w.name, w.username, w.engagement FROM works w WHERE ' + condition
+                          + ' ORDER BY julianday(w.posted_at) DESC, w.id DESC').fetchall()
+        votes = _votes(db, condition, ())
+    artists = {}
+    for row in rows:
+        rating = result(votes.get(row['id'], []), row['engagement'])
+        if rating is not None:
+            # The newest work comes first, so the name and @tag are the latest ones.
+            artists.setdefault(row['author_id'], (row, []))[1].append(rating['score'])
+    ranked = []
+    for author_id, (row, scores) in artists.items():
+        score = sum(scores) / len(scores)
+        username = (row['username'] or '').lstrip('@')
+        ranked.append(dict(key=str(author_id), name=row['name'], username=username or None,
+                           telegram=f'https://t.me/{username}' if re.fullmatch(r'[A-Za-z0-9_]{3,}', username) else None,
+                           avatar=f'{base}/avatar/{author_id}', score=round(score, 2), rank=rank_label(score),
+                           works=len(scores)))
+    ranked.sort(key=lambda a: (-a['score'], -a['works'], a['name'].lower()))
+    return ranked
 
 
 def painters(entry, base='/hall'):

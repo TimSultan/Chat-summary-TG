@@ -566,7 +566,10 @@ PAGE_HTML = r"""<!doctype html>
           background: var(--card); border: 1px solid var(--line); font-size: 13px; font-weight: 600; }
   .chip b { font-size: 15px; }
   button.chip { border-color: var(--line); }
-  button.chip.on { background: var(--fg); color: var(--bg); }
+  button.chip.on, a.chip.on { background: var(--fg); color: var(--bg); }
+  .subTabs { margin: 4px 0 14px; }
+  .ratedControls { margin-top: 14px; align-items: center; }
+  .row .nums .score10 b { color: var(--gold); }
   .tag { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--card-hi); color: var(--muted);
          font-size: 12px; font-weight: 600; }
 
@@ -1256,7 +1259,47 @@ async function screenContest(id) {
   ];
 }
 
-async function screenArtists() {
+// «Художники» has two boards: contest points (#/artists) and the average rating of rated
+// #япокрасил works (#/artists/rating). Links, so «назад» moves between them.
+function artistTabs(byRating) {
+  return h("div", {class: "chips subTabs"},
+    h("a", {class: "chip" + (byRating ? "" : " on"), href: "#/artists"}, "По очкам конкурсов"),
+    h("a", {class: "chip" + (byRating ? " on" : ""), href: "#/artists/rating"}, "По оценкам работ"));
+}
+
+function topRow(artist) {
+  const rk = artist.place <= 3 ? `rk r${artist.place}` : "rk";
+  return h("a", {class: "row", href: `#/artist/${artist.key}`},
+    h("span", {class: rk}, artist.place),
+    avatar(artist, "m"),
+    h("div", {class: "who"},
+      h("div", {class: "n"}, artist.name),
+      h("div", {class: "b"}, `${artist.rank} · ${plural(artist.works, "оценённая работа", "оценённые работы", "оценённых работ")}`)),
+    h("div", {class: "nums"}, h("div", {class: "pts score10"}, h("b", {}, String(artist.score)), "из 10")));
+}
+
+async function screenTopRated() {
+  const data = await load("/curator/top");
+  document.title = `Художники по оценкам работ · ${BRAND}`;
+  const ranked = data.artists.map((a, i) => ({...a, place: i + 1}));
+  const board = h("div", {class: "board"});
+  const draw = (needle) => {
+    const q = (needle || "").trim().toLowerCase().replace(/^@/, "");
+    const shown = ranked.filter((a) => !q || a.name.toLowerCase().includes(q) || (a.username || "").toLowerCase().includes(q));
+    board.replaceChildren(...(shown.length ? shown.map(topRow)
+      : [emptyState(ranked.length ? "Никого не нашлось." : "Пока ни у кого нет работ с пятью оценками.")]));
+  };
+  draw("");
+  return [h("h1", {}, "Художники"), artistTabs(true),
+    h("p", {class: "lead"}, "По средней оценке работ #япокрасил, у которых уже есть пять оценок. При равной оценке выше тот, у кого больше оценённых работ."),
+    h("p", {class: "hint"}, "Звания: начинающий, художник (4+), эксперт (6+), мастер (8+). Конкурсные очки здесь не учитываются."),
+    h("div", {class: "section", style: "margin-top:18px"},
+      h("input", {class: "search", type: "search", placeholder: "Найти по имени или @нику", oninput: (e) => draw(e.target.value)}),
+      h("div", {style: "height:14px"}), board)];
+}
+
+async function screenArtists(view) {
+  if (view === "rating") return screenTopRated();
   const data = await load("/artists");
   document.title = `Художники · ${BRAND}`;
   const board = h("div", {class: "board"});
@@ -1269,7 +1312,7 @@ async function screenArtists() {
       h('a',{class:'row',href:`#/artist/${a.key}`},avatar(a,'m'),h('div',{class:'who'},h('div',{class:'n'},a.name),h('div',{class:'b'},worksLabel(a.works))))));
   };
   draw("");
-  return [h("h1", {}, "Художники"),
+  return [h("h1", {}, "Художники"), artistTabs(false),
           h("p", {class: "lead"}, "Все, кто участвовал в конкурсах, — по очкам за медали и за участие."),
           scoringHint(data.scoring),
           h("div", {class: "section", style: "margin-top:18px"},
@@ -1368,24 +1411,51 @@ async function curatorRequest(path, body) {
   return data;
 }
 
+// «Оценки работ»: a month or «Всё время», «Последние» or «По рейтингу». The order is
+// remembered on this device; the period starts at this month each visit.
+const RATED_SORT = "hall_rated_sort";
+
 async function screenRated() {
-  const data = await curatorRequest('gallery'+(new URLSearchParams(location.search).get('month') ? '?month='+encodeURIComponent(new URLSearchParams(location.search).get('month')) : ''));
-  const holder = h('div',{class:'grid',style:'margin-top:18px'});
-  const picker = h('select',{class:'chip','aria-label':'Месяц работ'});
-  let version=0;
-  const draw = d => holder.replaceChildren(...(d.works.length ? d.works.map((w,i)=>paintedCard(w,d.works,i)) : [emptyState('За этот месяц пока нет работ с пятью оценками.')]));
-  for (const month of data.months) picker.append(h('option',{value:month,selected:month===data.month},month));
+  let sort = "new";
+  try { if (localStorage.getItem(RATED_SORT) === "rating") sort = "rating"; } catch (e) { /* the default, then */ }
+  const asked = new URLSearchParams(location.search).get("month");
+  const query = (month) => "gallery?" + [month ? "month=" + encodeURIComponent(month) : "", "sort=" + sort].filter(Boolean).join("&");
+  const data = await curatorRequest(query(asked));
+  const holder = h("div", {class: "grid", style: "margin-top:18px"});
+  const note = h("p", {class: "hint"});
+  const picker = h("select", {class: "chip", "aria-label": "Период"},
+    h("option", {value: "all", selected: data.month === "all"}, "Всё время"),
+    data.months.map((month) => h("option", {value: month, selected: month === data.month}, month)));
+  const ORDERS = [["new", "Последние"], ["rating", "По рейтингу"]];
+  const orders = ORDERS.map(([value, label]) =>
+    h("button", {class: "chip" + (value === sort ? " on" : ""), type: "button", "aria-pressed": String(value === sort),
+      onclick: () => {
+        if (sort === value) return;
+        sort = value;
+        try { localStorage.setItem(RATED_SORT, value); } catch (e) { /* this visit only */ }
+        orders.forEach((b, i) => { b.classList.toggle("on", ORDERS[i][0] === value); b.setAttribute("aria-pressed", String(ORDERS[i][0] === value)); });
+        refresh();
+      }}, label));
+  let version = 0;
+  const draw = (d) => {
+    holder.replaceChildren(...(d.works.length ? d.works.map((w, i) => paintedCard(w, d.works, i))
+      : [emptyState(d.month === "all" ? "Пока нет работ с пятью оценками." : "За этот месяц пока нет работ с пятью оценками.")]));
+    note.textContent = d.total > d.works.length
+      ? `Показаны ${d.works.length} ${d.sort === "rating" ? "лучших" : "последних"} из ${d.total}. Остальные — по месяцам.` : "";
+  };
   async function refresh() {
-    const v=++version;
-    holder.replaceChildren(h('p',{class:'muted',role:'status'},'Загрузка оценок…'));
-    try { const d=await curatorRequest('gallery?month='+encodeURIComponent(picker.value)); if(v===version) draw(d); }
-    catch(e) { if(v===version) holder.replaceChildren(emptyState(e.message),h('button',{class:'chip',onclick:refresh},'Повторить')); }
+    const v = ++version;
+    holder.replaceChildren(h("p", {class: "muted", role: "status"}, "Загрузка оценок…"));
+    note.textContent = "";
+    try { const d = await curatorRequest(query(picker.value)); if (v === version) draw(d); }
+    catch (e) { if (v === version) holder.replaceChildren(emptyState(e.message), h("button", {class: "chip", onclick: refresh}, "Повторить")); }
   }
-  picker.addEventListener('change',refresh);
+  picker.addEventListener("change", refresh);
   draw(data);
   document.title = `Оценки работ · ${BRAND}`;
-  return [h('h1',{},'Оценки работ'), h('p',{class:'lead'},'Работы #япокрасил с опубликованными оценками участников. Каждый месяц — новая подборка, прошлые месяцы сохраняются.'),
-    picker,holder,curatorRules()];
+  return [h("h1", {}, "Оценки работ"),
+    h("p", {class: "lead"}, "Работы #япокрасил с опубликованными оценками участников — за месяц или за всё время, последние или лучшие."),
+    h("div", {class: "chips ratedControls"}, picker, ...orders), note, holder, curatorRules()];
 }
 
 async function screenProfile() {
@@ -1619,7 +1689,7 @@ const ROUTES = [
   [/^curator(?:\/([^/]+))?$/, screenCurator, "curator"],
   [/^contests$/, screenContests, "contests"],
   [/^contest\/([A-Za-z0-9_.-]+)$/, screenContest, "contests"],
-  [/^artists$/, screenArtists, "artists"],
+  [/^artists(?:\/(rating))?$/, screenArtists, "artists"],
   [/^artist\/([0-9a-z]+)$/, screenArtist, "artists"],
   [/^themes$/, screenThemes, "themes"],
 ];

@@ -1313,7 +1313,10 @@ lands on it; in a plain browser, where nobody is signed in, `/hall` lands on «�
   they work.
 - **Хронология** — every contest newest first, grouped by month, with its podium; one tap
   opens all its works. Filters: all, итоги недели, тематические.
-- **Художники** — the whole leaderboard, searchable by name or @tag.
+- **Художники** — the whole leaderboard, searchable by name or @tag; a second board,
+  «По оценкам работ» (`#/artists/rating`, `GET /hall/api/curator/top`), ranks painters by the
+  average rating of their rated `#япокрасил` works (the profile's «🎨 Мастер · 8.42 / 10»),
+  more rated works first on a tie. Contest points play no part there.
 - **Профиль художника** — avatar, @tag (a link to Telegram), points / 🥇 gold / 🥈 silver / 🥉 bronze /
   works / votes, how the points add up, the badges (each weekly win is the same 🏆 with a count; each thematic contest is
   its own badge — the one the administrator gave it when collecting, 🏅 if none), and every
@@ -1431,7 +1434,8 @@ with verified Telegram initData. The four medals and the confirm button sit in o
 to the bottom of the screen, so a long queue never needs scrolling to vote. The page reads
 initData from Telegram's launch fragment itself and never waits for telegram.org's script:
 where that script is slow or blocked, the private screens used to load forever. **Оценки работ** (`/hall#/rated`) shows published
-results. The retired role, automatic top-15 designation, system badge and invitation
+results for a month or «Всё время» (`?month=all`: the newest or best `curator.ALL_TIME_LIMIT`, 120),
+«Последние» or «По рейтингу» (`?sort=new|rating`; the choice is remembered per device). The retired role, automatic top-15 designation, system badge and invitation
 campaign are disabled. `CURATOR_VOTING_OPEN` and `CURATOR_CABINET_NOTICE` no longer
 restrict access or trigger messages. Existing SQLite votes, callback IDs, `/curator`,
 its old Russian alias, `start=curator`, and work links remain compatible.
