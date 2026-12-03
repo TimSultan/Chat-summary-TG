@@ -190,5 +190,48 @@ const RATED_SORT="hall_rated_sort";
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+    def test_a_profile_sorts_both_grids_by_date_or_rating(self):
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('node is not available')
+        source = hall_web.PAGE_HTML.split('const workScore = ', 1)[1].split('\nfunction ratingLabel(work) {', 1)[0]
+        script = r"""
+const assert=require('node:assert/strict');
+class Element {
+  constructor(tag,attrs,children) {this.tag=tag;this.cls=new Set((attrs.class||'').split(' '));Object.assign(this,attrs);
+    this.children=children.flat(Infinity).filter(x=>x!==null&&x!==false&&x!==undefined);
+    this.classList={toggle:(c,on)=>on?this.cls.add(c):this.cls.delete(c)};}
+  replaceChildren(...c) {this.children=c.flat(Infinity);}
+  append(c) {this.children.push(c);}
+  setAttribute(k,v) {this[k]=v;}
+  find(test) {return [this,...this.children.filter(x=>x instanceof Element).flatMap(x=>x.findAll(test))].find(test);}
+  findAll(test) {return [...(test(this)?[this]:[]),...this.children.filter(x=>x instanceof Element).flatMap(x=>x.findAll(test))];}
+}
+const h=(tag,attrs,...children)=>new Element(tag,attrs||{},children);
+const store={};const localStorage={getItem:k=>k in store?store[k]:null,setItem:(k,v)=>{store[k]=v;}};
+const RATED_SORT='hall_rated_sort';
+const avatar=()=>null,section=(t,a,b,...body)=>h('section',{title:t},body),emptyState=t=>h('p',{},t),scoreBreakdown=()=>null,
+  badgePills=()=>null,weekLabel=()=>'',pointsLabel=n=>n+' очков',plural=(n,a,b,c)=>n+' '+c;
+const paintedCard=(w)=>h('article',{id:w.id});
+const workCard=(w)=>h('article',{id:w.id});
+const workScore = """ + source + r"""
+const artist={name:'A',rank:1,points:0,gold:0,silver:0,bronze:0,works:3,votes:0,badges:[],score:{contests:0},
+  painted:[{id:'new-unrated',rating:null},{id:'mid',rating:{score:6}},{id:'old-best',rating:{score:9}},{id:'older-unrated',rating:null}],
+  entries:[{id:'third',place:3,votes:2},{id:'first',place:1,votes:9},{id:'second-few',place:2,votes:1},{id:'second-many',place:2,votes:5}]};
+const ids=(root,title)=>root.find(x=>x.tag==='section'&&x.title===title).findAll(x=>x.tag==='article').map(x=>x.id);
+let root=h('main',{},artistPage(artist));
+assert.deepEqual(ids(root,'Портфолио #япокрасил'),['new-unrated','mid','old-best','older-unrated']);
+assert.deepEqual(ids(root,'Работы'),['third','first','second-few','second-many']);
+root.find(x=>x.tag==='button'&&x.children.includes('По рейтингу')).onclick();
+assert.deepEqual(ids(root,'Портфолио #япокрасил'),['old-best','mid','new-unrated','older-unrated']);
+assert.deepEqual(ids(root,'Работы'),['first','second-many','second-few','third']);
+assert.equal(store.hall_rated_sort,'rating');
+root=h('main',{},artistPage(artist));                   // remembered: the next profile opens sorted
+assert.deepEqual(ids(root,'Портфолио #япокрасил'),['old-best','mid','new-unrated','older-unrated']);
+assert(!h('main',{},artistPage({...artist,painted:[artist.painted[0]],entries:[]})).find(x=>(x.class||'').includes('profileSort')));
+"""
+        result = subprocess.run([node, '-e', script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 if __name__ == '__main__':
     unittest.main()

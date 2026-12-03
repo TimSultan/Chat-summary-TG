@@ -569,6 +569,7 @@ PAGE_HTML = r"""<!doctype html>
   button.chip.on, a.chip.on { background: var(--fg); color: var(--bg); }
   .subTabs { margin: 4px 0 14px; }
   .ratedControls { margin-top: 14px; align-items: center; }
+  .profileSort { margin-top: 18px; align-items: center; }
   .row .nums .score10 b { color: var(--gold); }
   .tag { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--card-hi); color: var(--muted);
          font-size: 12px; font-weight: 600; }
@@ -1328,11 +1329,50 @@ async function screenArtist(key) {
   return [h("a", {class: "more", href: "#/artists"}, "← Художники"), ...artistPage(artist)];
 }
 
+// The order of a profile's works: «Последние» (as they came) or «По рейтингу» -- for the
+// portfolio the score, for contest works the place, then the votes. One choice for both
+// grids, shared with «Оценки работ» and remembered on this device (RATED_SORT).
+const workScore = (w) => (w.rating ? w.rating.score : -1);   // unrated last, newest first among them
+const byPlace = (a, b) => (a.place - b.place) || (b.votes - a.votes);
+
+function profileSort() {
+  try { return localStorage.getItem(RATED_SORT) === "rating" ? "rating" : "new"; } catch (e) { return "new"; }
+}
+
+function sortChips(current, onChange) {
+  const ORDERS = [["new", "Последние"], ["rating", "По рейтингу"]];
+  const buttons = ORDERS.map(([value, label]) =>
+    h("button", {class: "chip" + (value === current ? " on" : ""), type: "button", "aria-pressed": String(value === current),
+      onclick: () => {
+        if (value === current) return;
+        current = value;
+        try { localStorage.setItem(RATED_SORT, value); } catch (e) { /* this visit only */ }
+        buttons.forEach((b, i) => { b.classList.toggle("on", ORDERS[i][0] === value); b.setAttribute("aria-pressed", String(ORDERS[i][0] === value)); });
+        onChange(value);
+      }}, label));
+  return h("div", {class: "chips profileSort"}, h("span", {class: "muted"}, "Работы:"), ...buttons);
+}
+
 // One artist page for both doors to it: #/artist/<key> and «Мой профиль». `ownerTools`,
 // given only on the owner's own page, adds an edit block under each portfolio card.
 function artistPage(artist, ownerTools) {
   const entries = artist.entries || [], painted = artist.painted || [];
   const rank = artist.rank ? `${artist.rank}-е место среди художников` : "Портфолио художника";
+  let sort = profileSort();
+  const paintedGrid = h("div", {class: "grid", style: "margin-top:14px"});
+  const entriesGrid = h("div", {class: "grid"});
+  const draw = () => {
+    const works = sort === "rating" ? [...painted].sort((a, b) => workScore(b) - workScore(a)) : painted;
+    paintedGrid.replaceChildren(...works.map((w, i) => {
+      const card = paintedCard(w, works, i);
+      if (ownerTools) card.append(ownerTools(w));
+      return card;
+    }));
+    const contest = sort === "rating" ? [...entries].sort(byPlace) : entries;
+    entriesGrid.replaceChildren(...contest.map((w, i) =>
+      workCard(w, `${w.contest_badge} ${w.contest_title}${w.contest_week ? " · " + weekLabel(w.contest_week) : ""}`, contest, i)));
+  };
+  draw();
   return [
     h("div", {class: "profile", style: "margin-top:14px"},
       avatar(artist, "l"),
@@ -1341,16 +1381,12 @@ function artistPage(artist, ownerTools) {
         artist.telegram ? h("a", {class: "u", href: artist.telegram, target: "_blank", rel: "noopener"}, "@" + artist.username)
           : artist.username ? h("div", {class: "u"}, "@" + artist.username) : null,
         h("div", {class: "muted", style: "margin-top:4px"}, ownerTools ? `${rank} · это вы` : rank))),
-    artist.curator_score ? h('p',{class:'chip'}, `🎨 ${artist.curator_score.rank} · ${artist.curator_score.score} / 10 · ${artist.curator_score.works} оценённых работ`) : null,
+    artist.curator_score ? h('p',{class:'chip'}, `🎨 ${artist.curator_score.rank} · ${artist.curator_score.score} / 10 · ${plural(artist.curator_score.works, 'оценённая работа', 'оценённые работы', 'оценённых работ')}`) : null,
+    painted.length + entries.length > 1 ? sortChips(sort, (value) => { sort = value; draw(); }) : null,
     painted.length || ownerTools ? section('Портфолио #япокрасил', '#/rated', 'Оценки работ',
       h('p',{class:'lead'},'Оценки и медали этого раздела не добавляют конкурсные очки.'),
       ownerTools && painted.length ? h('p',{class:'hint'},'«Изменить» под работой: название и удаление меняют запись на сайте. Пост в Telegram и итоги конкурсов остаются.') : null,
-      painted.length
-        ? h('div',{class:'grid',style:'margin-top:14px'},painted.map((w,i)=>{
-            const card = paintedCard(w,painted,i);
-            if (ownerTools) card.append(ownerTools(w));
-            return card;
-          }))
+      painted.length ? paintedGrid
         : emptyState('Портфолио пока пусто. Опубликуйте оригинальную работу с изображениями и тегом #япокрасил в чате. После фоновой синхронизации она появится здесь.')) : null,
     h("div", {class: "tiles"},
       h("div", {class: "tile"}, h("b", {}, artist.points), h("span", {}, pointsLabel(artist.points).replace(/^\d+ /, "") + " в рейтинге")),
@@ -1361,9 +1397,7 @@ function artistPage(artist, ownerTools) {
       h("div", {class: "tile"}, h("b", {}, artist.votes), h("span", {}, "голосов всего"))),
     artist.score && artist.score.contests ? section("Как набраны очки", null, null, scoreBreakdown(artist.score)) : null,
     artist.badges.length ? section("Значки и ачивки", null, null, badgePills(artist.badges)) : null,
-    entries.length ? section("Работы", null, null,
-      h("div", {class: "grid"}, entries.map((w, i) =>
-        workCard(w, `${w.contest_badge} ${w.contest_title}${w.contest_week ? " · " + weekLabel(w.contest_week) : ""}`, entries, i)))) : null,
+    entries.length ? section("Работы", null, null, entriesGrid) : null,
   ];
 }
 

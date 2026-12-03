@@ -1318,7 +1318,9 @@ lands on it; in a plain browser, where nobody is signed in, `/hall` lands on «�
   average rating of their rated `#япокрасил` works (the profile's «🎨 Мастер · 8.42 / 10»),
   more rated works first on a tie. Only painters with at least `curator.TOP_MIN_WORKS` (3)
   rated works are on it. Contest points play no part there.
-- **Профиль художника** — avatar, @tag (a link to Telegram), points / 🥇 gold / 🥈 silver / 🥉 bronze /
+- **Профиль художника** — «Работы: Последние / По рейтингу» orders both its grids (the portfolio
+  by score, unrated last; contest works by place, then votes) — the same remembered choice as
+  «Оценки работ», sorted in the page with no new request. Then avatar, @tag (a link to Telegram), points / 🥇 gold / 🥈 silver / 🥉 bronze /
   works / votes, how the points add up, the badges (each weekly win is the same 🏆 with a count; each thematic contest is
   its own badge — the one the administrator gave it when collecting, 🏅 if none), and every
   work they entered.
