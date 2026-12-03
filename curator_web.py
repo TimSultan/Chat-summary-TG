@@ -144,7 +144,40 @@ def attach(app, entry, prefix, link_base):
             return data
         return await respond(request, build, private=True)
 
+    # Deleting a work is for the chat's real administrators and the owner -- the vote
+    # statistics' gate (is_stats_admin), not the wider one that also lets delegates in.
+    async def is_admin(request, user):
+        from vote_web import _IS_STATS_ADMIN_KEY
+        check = request.app.get(_IS_STATS_ADMIN_KEY)
+        try:
+            return bool(check and await check(user))
+        except Exception:
+            return False
+
+    async def admin(request):
+        from vote_web import _authenticate
+        user = await _authenticate(request)
+        allowed = await is_admin(request, user)
+        return await respond(request, lambda: {'admin': allowed}, private=True)
+
+    async def admin_delete(request):
+        from vote_web import _authenticate
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeDecodeError):
+            raise web.HTTPBadRequest()
+        if not isinstance(body, dict) or not isinstance(body.get('work_id'), str):
+            raise web.HTTPBadRequest()
+        user = await _authenticate(request, body)
+        if not await is_admin(request, user):
+            return web.json_response({'error': 'Удалять чужие работы могут только администраторы чата.'}, status=403,
+                                     headers={'Cache-Control': 'no-store'})
+        return await respond(request, lambda: {'deleted': curator.admin_delete(entry, user, body['work_id']),
+                                               'work_id': body['work_id']}, private=True)
+
     app.add_routes([
+        web.get(prefix + '/api/curator/admin', admin),
+        web.post(prefix + '/api/curator/admin/delete', admin_delete),
         web.get(prefix + '/api/curator/profile', profile),
         web.post(prefix + '/api/curator/profile', profile),
         web.get(prefix + '/api/curator/gallery', gallery),

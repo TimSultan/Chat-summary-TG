@@ -1457,6 +1457,12 @@ its old Russian alias, `start=curator`, and work links remain compatible.
   normalize whitespace and enforce `WORK_NAME_MAX_CHARS`; the UI renders names as text.
   Mutations return the refreshed profile directly without a follow-up GET. Buttons are
   disabled while saving; failures preserve the input and allow retry.
+- **Administrators delete any work** — the chat's real administrators and the owner (the vote
+  statistics' gate, `is_stats_admin`; delegates are left out). In the photo viewer a
+  #япокрасил work shows them «🗑 Удалить» (`GET /hall/api/curator/admin` says who sees it,
+  asked once per visit; `POST /hall/api/curator/admin/delete {work_id}` deletes). It is the
+  author's own deletion below (`curator.admin_delete`), with the administrator named in the
+  tombstone. Contest works are not affected.
 - Deletion removes the website entry, its painting score and its contribution to stats
   using the existing `stats.delete_figurine_submission` tombstone semantics. It does
   **not** delete the Telegram post or alter completed contest snapshots, points or medals.
@@ -1525,7 +1531,7 @@ are four medal buttons (🎨 Без медали · 🥉 Бронза · 🥈 С
 художников of at least a day may use them (`_vote_verdict`; anybody else gets the refusal in
 the popup). A press is a vote by
 the rating card's rules (`curator.rate_from_chat`: once, never changed, not one's own work,
-only an eligible work; the fifth publishes the rating). The rater alone sees a popup —
+only an eligible work; the fifth publishes the rating). The rater alone sees a dialog with «OK» —
 «Спасибо, ваш голос учтён.», or «Ваш голос уже учтён.» — never which medal; the chat sees only
 the message's «Оценили: N чел.», updated on each new vote (it counts card votes too, as of the
 latest press). Works received before this have no buttons.

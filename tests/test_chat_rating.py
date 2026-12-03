@@ -41,7 +41,8 @@ class Chat(Store):
         asyncio.run(bot_listener._dispatch_update(update, api, None, cfg, None, 'testbot', 1, set(), asyncio.Queue(),
                                                   set(), CHAT, {}, {}, {}, {}, log=lambda *_: None))
         # Only the rater sees anything: a popup, never which medal; nothing goes to the chat.
-        api.answer_callback_query.assert_called_once_with('q', text=popup)
+        # A dialog with «OK» when there is something to say; a silent answer otherwise.
+        api.answer_callback_query.assert_called_once_with('q', text=popup, show_alert=bool(popup))
         api.send_message.assert_not_called()
         if not api.edit_message_text.called:
             return None

@@ -766,6 +766,7 @@ PAGE_HTML = r"""<!doctype html>
   .lbInfo .cap { font-size: 13px; margin-top: 4px; max-height: 3.2em; overflow: auto; }
   .lbInfo .go { flex: none; padding: 8px 12px; border-radius: 10px; background: var(--card-hi); font-size: 13px; font-weight: 700; }
   .lbInfo button.go { border: 0; }
+  .lbInfo .adminDelete { background: rgba(255,138,128,.16); color: #ff8a80; }
   .lbInfo { flex-wrap: wrap; }
 
   /* ------------------------------------------------------------------ reactions */
@@ -1842,6 +1843,14 @@ function showWork(index) {
       work.text ? h("div", {class: "cap"}, work.text) : null),
     work.comment_key ? h("button", {class: "go talkBtn", type: "button", onclick: () => openComments(work)}, talkLabel(work.comments)) : null,
     work.post_url ? h("a", {class: "go", href: work.post_url, target: "_blank", rel: "noopener"}, "Пост ↗") : null].filter(Boolean));
+  if (work.curator_work && initData()) {
+    // An administrator also gets «🗑 Удалить» for a #япокрасил work.
+    isAdmin().then((yes) => {
+      if (yes && lbList[lbIndex] === work && !document.querySelector("#lbInfo .adminDelete")) {
+        document.getElementById("lbInfo").append(adminDeleteButton(work));
+      }
+    });
+  }
   if (reacts && initData() && work.my_reaction === undefined) {
     // Which one is yours: the counts came with the page, this alone needs the reader.
     const version = ++reactVersion;
@@ -1853,6 +1862,30 @@ function showWork(index) {
   const many = lbList.length > 1 || photos.length > 1;
   document.getElementById("lbPrev").hidden = !many;
   document.getElementById("lbNext").hidden = !many;
+}
+
+// Whether the reader is one of the chat's administrators (or the owner), asked once per
+// visit; a browser has nobody to ask about.
+let adminAnswer = null;
+function isAdmin() {
+  if (!initData()) return Promise.resolve(false);
+  if (!adminAnswer) adminAnswer = curatorRequest("admin").then((d) => !!d.admin).catch(() => { adminAnswer = null; return false; });
+  return adminAnswer;
+}
+
+function adminDeleteButton(work) {
+  const button = h("button", {class: "go adminDelete", type: "button", onclick: async () => {
+    const what = work.title ? `«${work.title}»` : "эту работу";
+    if (!window.confirm(`Удалить ${what} (${work.author.name}) с сайта? Она исчезнет из портфолио, оценок и статистики. Пост в Telegram и итоги конкурсов останутся.`)) return;
+    button.disabled = true;
+    try {
+      await curatorRequest("admin/delete", {work_id: work.id});
+      responses.clear();
+      closeLightbox(false);
+      route();   // the screen behind, without the work
+    } catch (e) { window.alert(e.message); button.disabled = false; }
+  }}, "🗑 Удалить");
+  return button;
 }
 
 function step(direction) {

@@ -7713,7 +7713,8 @@ async def handle_curator_rate_callback(api, callback: dict, entry: str | None, l
     message's «Оценили: N чел.»."""
     async def answer(text=None):
         try:
-            await api.answer_callback_query(callback.get('id'), text=text)
+            # A dialog with «OK», not a toast that slips away unread.
+            await api.answer_callback_query(callback.get('id'), text=text, show_alert=bool(text))
         except Exception as e:
             log(f'[bot_listener] failed to answer a chat rating: {e}')
 

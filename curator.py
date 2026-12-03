@@ -595,6 +595,21 @@ def set_hidden(entry, user_id, hidden):
     # Compatibility endpoint: do not write obsolete preferences.
 
 
+def admin_delete(entry, admin, work_id):
+    """An administrator takes a #япокрасил work off the site -- spam, somebody else's
+    picture, not a painting at all. The same tombstone as an author deleting their own
+    (manage_work): the site entry, its rating and its share of the stats go; the Telegram
+    post, the votes (for the record) and every contest result stay. The tombstone names
+    the administrator. Returns False when the work was already deleted."""
+    with database(entry, write=True) as db:
+        row = db.execute('SELECT author_id, message_id FROM works WHERE id=?', (work_id,)).fetchone()
+        if row is None:
+            raise ValueError('Работа не найдена.')
+        name = (' '.join(str(admin.get(k) or '') for k in ('first_name', 'last_name')).strip()
+                or (admin.get('username') and '@' + str(admin['username']).lstrip('@')) or 'администратор')
+        return stats.delete_figurine_submission(entry, row['author_id'], row['message_id'], admin['id'], name)
+
+
 def manage_work(entry, user_id, work_id, action, title=None):
     """Use the cabinet's message-keyed names and durable deletion tombstones.
 
