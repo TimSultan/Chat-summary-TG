@@ -528,7 +528,7 @@ class Element {
   scrollIntoView() {}
 }
 const h=(tag,attrs,...children)=>new Element(tag,attrs,children);
-const avatar=()=>null,dayLabel=()=>'',curatorRules=()=>null,emptyState=text=>h('p',{},text),initData=()=>'signed',telegramOnly=()=>null,drawComments=()=>{},commentForm=()=>h('form',{}),reactionRow=()=>h('div',{class:'lbReacts'});
+const avatar=()=>null,dayLabel=()=>'',curatorRules=()=>null,emptyState=text=>h('p',{},text),initData=()=>'signed',telegramOnly=()=>null,drawComments=()=>{},commentForm=()=>h('form',{}),reactionRow=()=>h('div',{class:'lbReacts'}),requestAnimationFrame=fn=>fn();
 const document={},BRAND='test',responses=new Map(),location={pathname:'/hall',search:''};
 let current='',visited=[],replaced='',calls=[],results=[];
 const history={state:null,replaceState:(s,t,url)=>replaced=url};
@@ -552,8 +552,14 @@ const work=id=>({id,author:{name:'Artist',key:'100'},photos:['photo.jpg'],posted
   // The comment field goes with the medal, in the one request; «…и дальше» opens the next.
   const note=bar.querySelectorAll('textarea')[0];
   note.value='Красиво'; note.oninput();
+  // The reader had swiped this work to its last photo; the next one starts on its first.
+  root.querySelectorAll('div').find(x=>x.class==='reviewPhotos').scrollLeft=800;
   await next.onclick();
   assert.deepEqual(calls,[['queue?target=cw_token',undefined],['queue',{work_id:'target',level:8,comment:{text:'Красиво',anonymous:false}}]]);
+  const strip=h('main',{},nodes).querySelectorAll('div').find(x=>x.class==='reviewPhotos');
+  assert.equal(strip.scrollLeft,0);
+  strip.scrollLeft=500; strip.children[0].onload();     // a photo arriving puts it back on the first
+  assert.equal(strip.scrollLeft,0);
   assert.equal(replaced,'/hall#/curator');
   assert.equal(current,'curator');
   // «Подтвердить» keeps the work: its reactions and a comment form, then «Следующая работа».
@@ -631,6 +637,18 @@ route().then(()=>{
         self.assertEqual(re.findall(r'data-r="([a-z]*)"', nav)[:3], ['profile', 'talk', 'hall'])
         self.assertIn('href="#/hall"', nav)
         self.assertIn('class="brand" href="#/hall"', hall_web.PAGE_HTML)
+
+    def test_the_next_work_cannot_open_halfway_down(self):
+        """The next work's photos loading made the page grow under the reader, and the
+        browser's scroll anchoring then kept the old position: the work opened halfway down.
+        The strip has a fixed height and the card is not an anchor."""
+        self.assertIn('.reviewHolder {scroll-margin-top:8px;overflow-anchor:none}', hall_web.PAGE_HTML)
+        strip = re.search(r'\.reviewPhotos \{([^}]*)\}', hall_web.PAGE_HTML).group(1)
+        self.assertIn('height:min(58vh,640px)', strip)
+        self.assertIn('@media(max-width:640px) {.reviewPhotos {height:46vh}}', hall_web.PAGE_HTML)
+        card = hall_web.PAGE_HTML.split('async function screenCurator(target) {', 1)[1].split('async function screenThemes()', 1)[0]
+        self.assertIn('if (!stay) showCardTop();', card)
+        self.assertNotIn('scrollIntoView', card)
 
     def test_the_medal_bar_can_stick(self):
         """overflow-x: hidden on <body> made it a scroll container that never scrolls, so

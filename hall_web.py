@@ -829,7 +829,9 @@ PAGE_HTML = r"""<!doctype html>
   .reviewHead {display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
   .reviewHead h1 {margin:0}
   .reviewHead .chip {margin:0}
-  .reviewHolder {scroll-margin-top:8px}
+  /* overflow-anchor: none -- the browser must not scroll the page to keep something in view
+     while the next work's photos load: that is how a work opened halfway down. */
+  .reviewHolder {scroll-margin-top:8px;overflow-anchor:none}
   .reviewWork {max-width:860px;margin:12px auto 0;min-width:0;padding:12px}
   .reviewIdentity {display:flex;align-items:center;gap:10px;margin-bottom:10px;min-width:0}
   .reviewAuthorDetails {flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.25}
@@ -840,9 +842,10 @@ PAGE_HTML = r"""<!doctype html>
   .reviewPhotoBox {position:relative}
   .photoCount {position:absolute;right:8px;top:8px;padding:2px 8px;border-radius:999px;background:rgba(0,0,0,.6);
                font-size:12px;font-weight:700;pointer-events:none}
-  .reviewPhotos {display:flex;width:100%;overflow:auto;scroll-snap-type:x mandatory;border-radius:12px;background:var(--bg);scrollbar-width:none}
+  /* A fixed height: the card is as tall before its photos load as after, so nothing moves. */
+  .reviewPhotos {display:flex;width:100%;height:min(58vh,640px);overflow:auto;scroll-snap-type:x mandatory;border-radius:12px;background:var(--bg);scrollbar-width:none}
   .reviewPhotos::-webkit-scrollbar {display:none}
-  .reviewPhotos img {width:100%;flex:0 0 100%;object-fit:contain;max-height:min(58vh,640px);scroll-snap-align:start;cursor:zoom-in}
+  .reviewPhotos img {width:100%;height:100%;flex:0 0 100%;object-fit:contain;scroll-snap-align:start;cursor:zoom-in}
   .ratingCaption {white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted);margin:8px 0 0;font-size:14px}
   .ratingCaption.clamp {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer}
   /* Pinned to the bottom of the screen while the work above it scrolls. */
@@ -879,7 +882,7 @@ PAGE_HTML = r"""<!doctype html>
   .reviewReacts .lbReacts {gap:6px}
   .reviewVerdict {font-weight:700;margin:0 0 8px}
   .reviewRating .sheetForm {padding:0 0 8px;border-top:0}
-  @media(max-width:640px) {.reviewPhotos img {max-height:46vh}}
+  @media(max-width:640px) {.reviewPhotos {height:46vh}}
 </style>
 </head>
 <body>
@@ -1484,6 +1487,7 @@ async function screenCurator(target) {
       try {
         const next=await curatorRequest('queue',body);
         clearTarget(); responses.clear(); draw(next);
+        if (!stay) showCardTop();
       } catch(e) {
         error.textContent=e.message;
         buttons.forEach(b=>b.disabled=false);
@@ -1507,7 +1511,14 @@ async function screenCurator(target) {
       error:h('p',{class:'error',role:'alert'})};
     drawComments(talk,data.comments || {count:0,comments:[]});
     const count=h('span',{class:'photoCount'},work.photos.length>1 ? `1 / ${work.photos.length}` : '');
-    const photos=h('div',{class:'reviewPhotos'},work.photos.map(url=>h('img',{src:url,alt:work.author.name,onclick:()=>openLightbox([work],0)})));
+    // Every work opens on its first photo: set again as each picture loads, because a
+    // browser may re-snap the strip while they arrive -- until the reader swipes it.
+    let swiped=false;
+    const toFirst=()=>{ if (!swiped) photos.scrollLeft=0; };
+    const photos=h('div',{class:'reviewPhotos'},work.photos.map(url=>h('img',{src:url,alt:work.author.name,onload:toFirst,
+      onclick:()=>openLightbox([work],0)})));
+    photos.addEventListener('touchstart',()=>{ swiped=true; },{passive:true});
+    photos.addEventListener('wheel',()=>{ swiped=true; },{passive:true});
     photos.addEventListener('scroll',()=>{
       const page=Math.round(photos.scrollLeft/(photos.clientWidth || 1))+1;
       count.textContent=`${Math.min(page,work.photos.length)} / ${work.photos.length}`;
@@ -1517,8 +1528,7 @@ async function screenCurator(target) {
     const medal=MEDALS.find(([level])=>level===data.level);
     const verdict=data.target_state==='self' ? 'Это ваша работа — её оценивать нельзя.'
       : medal ? `✅ Оценка сохранена: ${medal[1]} ${medal[2]}` : '✅ Вы уже оценили эту работу.';
-    holder.replaceChildren(
-      h('article',{class:'ratingPanel reviewWork'},
+    card=h('article',{class:'ratingPanel reviewWork'},
         h('header',{class:'reviewIdentity'},
           h('a',{href:work.author.telegram || `#/artist/${work.author.key}`,
             target:work.author.telegram ? '_blank' : null,rel:work.author.telegram ? 'noopener' : null,
@@ -1538,7 +1548,18 @@ async function screenCurator(target) {
           : h('section',{class:'reviewRating'},
               choices,
               h('div',{class:'reviewNoteRow'},note,h('label',{class:'anonToggle reviewAnon',title:'Имя и аватар не будут показаны никому'},anonymous,'Анонимно')),
-              h('div',{class:'confirmRow'},stayButton,nextButton),error)));
+              h('div',{class:'confirmRow'},stayButton,nextButton),error));
+    holder.replaceChildren(card);
+    toFirst(); requestAnimationFrame(toFirst);
+  }
+  // «Подтвердить и дальше» opens the next work from its start: if the reader had scrolled
+  // down to the comments, the new card's top -- its first photo -- comes back on screen.
+  // Nothing moves when it is already there, and «Подтвердить» never moves the page.
+  let card=null;
+  function showCardTop() {
+    if (!card || !card.getBoundingClientRect) return;
+    const top=card.getBoundingClientRect().top;
+    if (top<0) window.scrollTo(0,window.scrollY+top-12);
   }
   if (!initData()) holder.replaceChildren(telegramOnly());
   else {
@@ -1689,6 +1710,7 @@ function showWork(index) {
   const photos = (work.photos && work.photos.length) ? work.photos : [work.photo || work.thumb].filter(Boolean);
   strip.replaceChildren(...photos.map((url) => h("div", {class: "ph"}, h("img", {src: url, alt: work.author.name, draggable: "false"}))));
   strip.scrollLeft = 0;
+  requestAnimationFrame(() => { if (lbList[lbIndex] === work && zoom.scale === 1) strip.scrollLeft = 0; });
   document.getElementById("lbCount").textContent =
     (lbList.length > 1 ? `Работа ${lbIndex + 1} из ${lbList.length}` : "") + (photos.length > 1 ? ` · ${photos.length} фото` : "");
   const where = work.curator_work ? ratingLabel(work) : [work.contest_title, work.medal ? `${medal(work.medal)} ${work.place} место` : `${work.place} место`, votesLabel(work.votes)]
