@@ -452,10 +452,13 @@ def artist_score(works):
     return dict(score=round(score, 2), rank=rank_label(score), works=len(rated))
 
 
+TOP_MIN_WORKS = 3   # rated works a painter needs to be on the board: one lucky work is no average
+
+
 def top_artists(entry, base='/hall'):
-    """Painters ranked by the average score of their rated works -- the same average as
-    each profile's «🎨 Мастер · 8.42 / 10»: the highest first, then the one with more rated
-    works, then by name. One read of the store."""
+    """Painters with at least TOP_MIN_WORKS rated works, ranked by their average score --
+    the same average as each profile's «🎨 Мастер · 8.42 / 10»: the highest first, then the
+    one with more rated works, then by name. One read of the store."""
     if not (hall._hall_dir() / hall._key(entry) / 'curator.sqlite3').exists():
         return []
     condition = 'NOT is_deleted(w.message_id) AND w.published_at IS NOT NULL'
@@ -471,6 +474,8 @@ def top_artists(entry, base='/hall'):
             artists.setdefault(row['author_id'], (row, []))[1].append(rating['score'])
     ranked = []
     for author_id, (row, scores) in artists.items():
+        if len(scores) < TOP_MIN_WORKS:
+            continue
         score = sum(scores) / len(scores)
         username = (row['username'] or '').lstrip('@')
         ranked.append(dict(key=str(author_id), name=row['name'], username=username or None,

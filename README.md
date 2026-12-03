@@ -1316,7 +1316,8 @@ lands on it; in a plain browser, where nobody is signed in, `/hall` lands on «�
 - **Художники** — the whole leaderboard, searchable by name or @tag; a second board,
   «По оценкам работ» (`#/artists/rating`, `GET /hall/api/curator/top`), ranks painters by the
   average rating of their rated `#япокрасил` works (the profile's «🎨 Мастер · 8.42 / 10»),
-  more rated works first on a tie. Contest points play no part there.
+  more rated works first on a tie. Only painters with at least `curator.TOP_MIN_WORKS` (3)
+  rated works are on it. Contest points play no part there.
 - **Профиль художника** — avatar, @tag (a link to Telegram), points / 🥇 gold / 🥈 silver / 🥉 bronze /
   works / votes, how the points add up, the badges (each weekly win is the same 🏆 with a count; each thematic contest is
   its own badge — the one the administrator gave it when collecting, 🏅 if none), and every

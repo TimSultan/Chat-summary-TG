@@ -37,7 +37,8 @@ def attach(app, entry, prefix, link_base):
         return await respond(request, lambda: curator.gallery(entry, prefix, link, month, sort=sort))
 
     async def top(request):
-        return await respond(request, lambda: {'artists': curator.top_artists(entry, prefix)})
+        return await respond(request, lambda: {'artists': curator.top_artists(entry, prefix),
+                                               'min_works': curator.TOP_MIN_WORKS})
 
     async def queue(request):
         from vote_web import _authenticate

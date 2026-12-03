@@ -1287,11 +1287,12 @@ async function screenTopRated() {
     const q = (needle || "").trim().toLowerCase().replace(/^@/, "");
     const shown = ranked.filter((a) => !q || a.name.toLowerCase().includes(q) || (a.username || "").toLowerCase().includes(q));
     board.replaceChildren(...(shown.length ? shown.map(topRow)
-      : [emptyState(ranked.length ? "Никого не нашлось." : "Пока ни у кого нет работ с пятью оценками.")]));
+      : [emptyState(ranked.length ? "Никого не нашлось."
+        : `Пока ни у кого нет ${plural(data.min_works, "оценённой работы", "оценённых работ", "оценённых работ")}.`)]));
   };
   draw("");
   return [h("h1", {}, "Художники"), artistTabs(true),
-    h("p", {class: "lead"}, "По средней оценке работ #япокрасил, у которых уже есть пять оценок. При равной оценке выше тот, у кого больше оценённых работ."),
+    h("p", {class: "lead"}, `По средней оценке работ #япокрасил. В топе — художники, у которых не меньше ${plural(data.min_works, "оценённой работы", "оценённых работ", "оценённых работ")} (работа оценена, когда у неё пять оценок). При равной оценке выше тот, у кого их больше.`),
     h("p", {class: "hint"}, "Звания: начинающий, художник (4+), эксперт (6+), мастер (8+). Конкурсные очки здесь не учитываются."),
     h("div", {class: "section", style: "margin-top:18px"},
       h("input", {class: "search", type: "search", placeholder: "Найти по имени или @нику", oninput: (e) => draw(e.target.value)}),

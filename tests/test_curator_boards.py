@@ -67,8 +67,13 @@ class GalleryOrderTests(Boards, unittest.TestCase):
 
 
 class TopArtistTests(Boards, unittest.TestCase):
+    """Ranking rules, with the minimum lowered to one so that small fixtures rank."""
+
     def setUp(self):
         self.setup_boards()
+        minimum = patch.object(curator, 'TOP_MIN_WORKS', 1)
+        minimum.start()
+        self.addCleanup(minimum.stop)
 
     def test_ranked_by_average_then_by_rated_works(self):
         top = curator.top_artists(CHAT)
@@ -92,6 +97,22 @@ class TopArtistTests(Boards, unittest.TestCase):
             self.assertEqual(connections.call_count, 1)
 
 
+class TopMinimumTests(Boards, unittest.TestCase):
+    def setUp(self):
+        self.setup_boards()
+
+    def test_only_painters_with_three_rated_works_are_on_the_board(self):
+        self.assertEqual(curator.TOP_MIN_WORKS, 3)
+        self.assertEqual(curator.top_artists(CHAT), [])          # one or two rated works each
+        self.rated('206', 40, '2026-11-06T12:00:00+00:00', [8, 8, 8, 8, 8])
+        top = curator.top_artists(CHAT)
+        self.assertEqual([(a['key'], a['works'], a['score']) for a in top], [('40', 3, 6.93)])
+        # An unrated work does not count towards the three.
+        self.add('207', author=30, posted='2026-11-07T12:00:00+00:00', color='blue')
+        self.add('208', author=30, posted='2026-11-08T12:00:00+00:00', color='yellow')
+        self.assertEqual([a['key'] for a in curator.top_artists(CHAT)], ['40'])
+
+
 class BoardApiTests(Boards, AsyncTestCase):
     async def asyncSetUp(self):
         self.setup_boards()
@@ -113,11 +134,13 @@ class BoardApiTests(Boards, AsyncTestCase):
             response = await self.client.get('/hall/api/curator/gallery?' + query)
             self.assertEqual(response.status, 400, query)
 
-    async def test_the_top_board_is_public(self):
+    async def test_the_top_board_is_public_and_says_its_minimum(self):
+        self.rated('206', 40, '2026-11-06T12:00:00+00:00', [8, 8, 8, 8, 8])
         response = await self.client.get('/hall/api/curator/top')
         self.assertEqual(response.status, 200)
         self.assertIn('Server-Timing', response.headers)
-        self.assertEqual([a['key'] for a in (await response.json())['artists']], ['50', '30', '40'])
+        data = await response.json()
+        self.assertEqual(([a['key'] for a in data['artists']], data['min_works']), (['40'], 3))
 
 
 class BoardPageTests(unittest.TestCase):
