@@ -1568,9 +1568,11 @@ latest press). Works received before this have no buttons.
 ### Comments under works
 
 Every work on the hall — a `#япокрасил` portfolio work and every contest work — has
-comments (`work_comments.py`, `comments_web.py`). In the photo viewer «💬 Обсудить» (or
-«💬 N») opens a sheet over the photo; a card with comments shows «💬 N» and opens straight
-onto them. Anybody reads; writing needs signed Telegram initData, the same rule as rating.
+comments (`work_comments.py`, `comments_web.py`). In the photo viewer the comment field sits
+right under the photo — no button to open first — with «Анонимно» and «💬 Комментарии · N»
+(the whole list, in a sheet over the photo). Sending opens that list, drawn from the answer.
+«Пост ↗» and an administrator's «🗑» sit in the viewer's top bar. A card with comments shows
+«💬 N» and opens straight onto them; a browser, with nobody signed in, only reads. Anybody reads; writing needs signed Telegram initData, the same rule as rating.
 
 - A comment is signed with the author's Telegram name by default. «Анонимно» (off each
   time the sheet opens) shows «Аноним» instead: no name, @tag, avatar or id leaves the

@@ -873,7 +873,11 @@ PAGE_HTML = r"""<!doctype html>
   /* ------------------------------------------------------------------ lightbox */
   .lb { position: fixed; inset: 0; z-index: 50; background: #05080c; display: flex; flex-direction: column; }
   .lbTop { display: flex; align-items: center; gap: 10px; padding: 10px 12px; padding-top: max(10px, env(safe-area-inset-top)); }
-  .lbTop .count { color: var(--muted); font-size: 13px; margin-left: auto; }
+  .lbTop .count { color: var(--muted); font-size: 13px; margin-left: auto; min-width: 0;
+                  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* «Пост ↗» and an administrator's «🗑» up here: down below they squeezed the caption. */
+  .lbActions { display: flex; gap: 8px; flex: none; }
+  .lbActions:empty { display: none; }
   .lbBtn { width: 42px; height: 42px; border-radius: 50%; border: none; background: rgba(255,255,255,.1); font-size: 20px;
            display: inline-flex; align-items: center; justify-content: center; }
   /* pan-x: the strip swipes sideways and the page never pinch-zooms -- the viewer's own
@@ -896,10 +900,25 @@ PAGE_HTML = r"""<!doctype html>
   .lbInfo .n { font-weight: 700; }
   .lbInfo .sub { color: var(--muted); font-size: 13px; }
   .lbInfo .cap { font-size: 13px; margin-top: 4px; max-height: 3.2em; overflow: auto; }
-  .lbInfo .go { flex: none; padding: 8px 12px; border-radius: 10px; background: var(--card-hi); font-size: 13px; font-weight: 700; }
-  .lbInfo button.go { border: 0; }
-  .lbInfo .adminDelete { background: rgba(255,138,128,.16); color: #ff8a80; }
-  .lbInfo { flex-wrap: wrap; }
+  .lb .go { flex: none; padding: 8px 12px; border-radius: 10px; background: var(--card-hi); font-size: 13px; font-weight: 700; }
+  .lb button.go { border: 0; }
+  .lb .adminDelete { background: rgba(255,138,128,.16); color: #ff8a80; }
+  /* Three rows under the photo: reactions, who and what, and the comment field. */
+  .lbInfo { flex-direction: column; align-items: stretch; gap: 10px; }
+  .lbWho { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .lbWho .txt { flex: 1; min-width: 0; }
+  .lbTalkRow { display: flex; gap: 8px; align-items: flex-end; }
+  .lbTalkRow textarea { flex: 1; min-width: 0; min-height: 40px; max-height: 120px; resize: none; padding: 9px 12px;
+                        border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--fg);
+                        font: inherit; font-size: 16px; }
+  .lbTalkRow textarea:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+  .lbSend { flex: none; width: 44px; height: 40px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font-size: 18px; }
+  .lbSend:disabled { opacity: .5; }
+  .lbTalkMeta { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 4px; }
+  .lbTalkMeta .anonToggle { flex: none; min-height: 28px; font-size: 13px; }
+  .lbTalkMeta .talkLink { margin-left: auto; color: var(--accent); text-decoration: none; font-size: 13px; font-weight: 600; }
+  .lbTalk .error { margin: 6px 0 0; font-size: 13px; }
+  .lbTalk .error:empty { display: none; }
 
   /* ------------------------------------------------------------------ reactions */
   .lbReacts { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; }
@@ -1046,6 +1065,7 @@ PAGE_HTML = r"""<!doctype html>
   <div class="lbTop">
     <button class="lbBtn" id="lbClose" aria-label="Закрыть">✕</button>
     <span class="count" id="lbCount"></span>
+    <span class="lbActions" id="lbActions"></span>
   </div>
   <div class="lbStrip" id="lbStrip"></div>
   <button class="lbBtn lbNav prev" id="lbPrev" aria-label="Предыдущее фото">‹</button>
@@ -2053,24 +2073,24 @@ function showWork(index) {
   const reacts = work.comment_key ? reactionRow(work) : null;
   document.getElementById("lbInfo").replaceChildren(...[
     reacts,
-    avatar(work.author, "m"),
-    h("div", {class: "txt"},
-      SHARE ? h("span", {class: "n"}, work.author.name) : h("a", {class: "n", href: `#/artist/${work.author.key}`, onclick: (e) => {
-        // Closed through history first, so the photo's own history entry is gone before the
-        // profile's is added -- otherwise "back" from the profile lands on nothing.
-        e.preventDefault(); afterClose = `#/artist/${work.author.key}`; closeLightbox(false);
-      }}, work.author.name),
-      h("div", {class: "sub"}, where),
-      work.title ? h("div", {class: "n"}, work.title) : null,
-      work.text ? h("div", {class: "cap"}, work.text) : null),
-    work.comment_key ? h("button", {class: "go talkBtn", type: "button", onclick: () => openComments(work)}, talkLabel(work.comments)) : null,
-    work.post_url ? h("a", {class: "go", href: work.post_url, target: "_blank", rel: "noopener"}, "Пост ↗") : null].filter(Boolean));
+    h("div", {class: "lbWho"},
+      avatar(work.author, "m"),
+      h("div", {class: "txt"},
+        SHARE ? h("span", {class: "n"}, work.author.name) : h("a", {class: "n", href: `#/artist/${work.author.key}`, onclick: (e) => {
+          // Closed through history first, so the photo's own history entry is gone before the
+          // profile's is added -- otherwise "back" from the profile lands on nothing.
+          e.preventDefault(); afterClose = `#/artist/${work.author.key}`; closeLightbox(false);
+        }}, work.author.name),
+        h("div", {class: "sub"}, where),
+        work.title ? h("div", {class: "n"}, work.title) : null,
+        work.text ? h("div", {class: "cap"}, work.text) : null)),
+    work.comment_key ? inlineTalk(work) : null].filter(Boolean));
+  const actions = document.getElementById("lbActions");
+  actions.replaceChildren(...[work.post_url ? h("a", {class: "go", href: work.post_url, target: "_blank", rel: "noopener"}, "Пост ↗") : null].filter(Boolean));
   if (!SHARE && work.curator_work && initData()) {
-    // An administrator also gets «🗑 Удалить» for a #япокрасил work.
+    // An administrator also gets «🗑» for a #япокрасил work.
     isAdmin().then((yes) => {
-      if (yes && lbList[lbIndex] === work && !document.querySelector("#lbInfo .adminDelete")) {
-        document.getElementById("lbInfo").append(adminDeleteButton(work));
-      }
+      if (yes && lbList[lbIndex] === work && !actions.querySelector(".adminDelete")) actions.append(adminDeleteButton(work));
     });
   }
   if (reacts && initData() && work.my_reaction === undefined) {
@@ -2106,7 +2126,9 @@ function adminDeleteButton(work) {
       closeLightbox(false);
       route();   // the screen behind, without the work
     } catch (e) { window.alert(e.message); button.disabled = false; }
-  }}, "🗑 Удалить");
+  }}, "🗑");
+  button.setAttribute("aria-label", "Удалить работу");
+  button.title = "Удалить работу";
   return button;
 }
 
@@ -2300,7 +2322,6 @@ window.addEventListener("hashchange", () => { if (lbOpen) closeLightbox(true); c
 // off every time the sheet opens: a comment carries its author's name unless they say no.
 const sheet = document.getElementById("lbSheet");
 let sheetVersion = 0, sending = false;
-const talkLabel = (n) => n ? `💬 ${n}` : "💬 Обсудить";
 
 function talkBadge(list, index) {
   const work = list[index];
@@ -2336,6 +2357,37 @@ async function apiRequest(path, body) {
   return data;
 }
 
+// Under the photo, the comment field itself -- no «Обсудить» to tap first. Sending opens
+// the work's comments, drawn from the answer (nothing asked twice); «💬 Комментарии · N»
+// opens them without writing. A browser, with nobody signed in, only reads.
+function inlineTalk(work) {
+  const link = h("button", {class: "linkBtn talkLink", type: "button", hidden: !work.comments,
+    onclick: () => openComments(work)}, `💬 Комментарии · ${work.comments || 0}`);
+  if (!initData()) return work.comments ? h("div", {class: "lbTalk lbTalkMeta"}, link) : null;
+  const text = h("textarea", {rows: "1", maxlength: "1000", placeholder: "Написать комментарий…", "aria-label": "Комментарий",
+    oninput: () => { text.style.height = "auto"; text.style.height = Math.min(text.scrollHeight + 2, 120) + "px"; }});
+  const anonymous = h("input", {type: "checkbox"});
+  const error = h("p", {class: "error", role: "alert"});
+  const send = h("button", {class: "lbSend", type: "submit", "aria-label": "Отправить комментарий"}, "➤");
+  let busy = false;
+  return h("form", {class: "lbTalk", onsubmit: async (e) => {
+    e.preventDefault();
+    if (busy || !text.value.trim()) return;
+    busy = true; send.disabled = true; error.textContent = "";
+    try {
+      const data = await commentsRequest("", {work: work.comment_key, text: text.value, anonymous: anonymous.checked === true});
+      responses.clear();   // the cards' counts are stale now
+      text.value = ""; text.style.height = "";
+      work.comments = data.count;
+      if (lbList[lbIndex] === work) openComments(work, data);
+    } catch (err) { error.textContent = err.message; }
+    finally { busy = false; send.disabled = false; }
+  }},
+    h("div", {class: "lbTalkRow"}, text, send),
+    h("div", {class: "lbTalkMeta"}, h("label", {class: "anonToggle", title: "Имя и аватар не будут показаны никому"}, anonymous, "Анонимно"), link),
+    error);
+}
+
 function closeComments() {
   sheetVersion++;
   sending = false;
@@ -2344,7 +2396,7 @@ function closeComments() {
   sheet.replaceChildren();
 }
 
-function openComments(work) {
+function openComments(work, answer) {
   if (!work.comment_key) return;
   closeComments();
   const ctx = {work, version: sheetVersion,
@@ -2355,6 +2407,7 @@ function openComments(work) {
       h("button", {class: "lbBtn", type: "button", "aria-label": "Закрыть комментарии", onclick: closeComments}, "✕")),
     ctx.list, commentForm(ctx));
   sheet.hidden = false;
+  if (answer) { drawComments(ctx, answer); return; }   // just posted: the answer is the list
   commentsRequest("?work=" + encodeURIComponent(work.comment_key))
     .then((data) => { if (liveComments(ctx)) drawComments(ctx, data); })
     .catch((e) => {
@@ -2370,8 +2423,8 @@ const liveComments = (ctx) => ctx.inline || ctx.version === sheetVersion;
 
 function drawComments(ctx, data) {
   ctx.work.comments = data.count;
-  const button = document.querySelector("#lbInfo .talkBtn");
-  if (button && lbList[lbIndex] === ctx.work) button.textContent = talkLabel(data.count);
+  const link = document.querySelector("#lbInfo .talkLink");
+  if (link && lbList[lbIndex] === ctx.work) { link.textContent = `💬 Комментарии · ${data.count}`; link.hidden = !data.count; }
   ctx.title.textContent = data.count ? `Комментарии · ${data.count}` : "Комментарии";
   const shown = ctx.limit && data.comments.length > ctx.limit ? data.comments.slice(-ctx.limit) : data.comments;
   ctx.list.replaceChildren(...(shown.length ? [

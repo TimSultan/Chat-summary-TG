@@ -447,5 +447,65 @@ const fetch=async(url,options)=>{calls.push(url);return {ok:true,json:async()=>(
         result = subprocess.run([node, '-e', script], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_the_viewer_has_the_comment_field_itself_and_posting_opens_the_list(self):
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('node is not available')
+        source = hall_web.PAGE_HTML.split('// ------------------------------------------------------------------- comments', 1)[1] \
+            .split('// ------------------------------------------------------------------- boot', 1)[0]
+        script = r"""
+const assert=require('node:assert/strict');
+class Element {
+  constructor(tag,attrs,children) {this.tag=tag;this.style={};this.value='';Object.assign(this,attrs);
+    this.children=children.flat(Infinity).filter(x=>x!==null&&x!==false&&x!==undefined);}
+  replaceChildren(...children) {this.children=children.flat(Infinity);}
+  querySelectorAll(tag) {return this.children.filter(x=>x instanceof Element).flatMap(x=>[...(x.tag===tag?[x]:[]),...x.querySelectorAll(tag)]);}
+}
+const h=(tag,attrs,...children)=>new Element(tag,attrs||{},children);
+const sheetEl=h('div',{hidden:true});
+const document={getElementById:()=>sheetEl,querySelector:()=>null};
+const window={confirm:()=>true};
+const PREFIX='/hall',BOT='bot',NEEDS_TELEGRAM='need',MONTHS_GEN=[],responses=new Map();
+let lbIndex=0,signed='signed';const lbList=[];
+const avatar=()=>null,parseDate=()=>null,initData=()=>signed,telegramOnly=()=>null;
+let calls=[];
+const fetch=async(url,options)=>{
+  calls.push([url,options.method]);
+  const posted=options.body?JSON.parse(options.body):null;
+  return {ok:true,json:async()=>({count:3,comments:[{id:9,text:posted?posted.text:'',author:{name:'V',anonymous:false},mine:true,can_delete:true}]})};
+};
+const flush=()=>new Promise(r=>setImmediate(r));
+""" + source + r"""
+(async()=>{
+  const work={comment_key:'p1',comments:2};
+  lbList.push(work);
+  const form=inlineTalk(work);
+  assert.equal(form.tag,'form');                                      // the field is there, no button to tap first
+  const box=form.querySelectorAll('textarea')[0];
+  assert.equal(box.placeholder,'Написать комментарий…');
+  assert.equal(form.querySelectorAll('input')[0].type,'checkbox');     // «Анонимно», off
+  box.value='Класс';
+  await form.onsubmit({preventDefault(){}}); await flush();
+  assert.deepEqual(calls.map(c=>c[1]),['POST']);                       // the list comes from the answer: no GET
+  assert.equal(sheetEl.hidden,false);
+  assert.equal(work.comments,3);
+  assert.equal(box.value,'');
+  signed='';                                                           // a browser: read only
+  const reader=inlineTalk({comment_key:'p1',comments:2});
+  assert.equal(reader.querySelectorAll('textarea').length,0);
+  assert.equal(inlineTalk({comment_key:'p1',comments:0}),null);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+        result = subprocess.run([node, '-e', script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_post_link_and_delete_sit_in_the_top_bar(self):
+        page = hall_web.PAGE_HTML
+        self.assertIn('<span class="lbActions" id="lbActions"></span>', page)
+        show = page.split('function showWork(index) {', 1)[1].split('\nfunction ', 1)[0]
+        self.assertIn('const actions = document.getElementById("lbActions");', show)
+        self.assertIn('actions.append(adminDeleteButton(work))', show)
+        self.assertNotIn('talkBtn', page)                    # no «Обсудить» button to tap first
+
 if __name__ == '__main__':
     unittest.main()
