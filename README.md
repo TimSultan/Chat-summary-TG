@@ -218,14 +218,28 @@ purpose — deleting anybody's message is its own power.
 
 `/banuser @username` is the owner's alone (`BAN_USERNAMES`, `sultan_kembayev`); anybody
 else gets silence in a group and one line in the DM. Typed in the DM it bans from the main
-chat, typed in a group it bans from that group. Instead of a @username it takes a reply to
-the person's message or their numeric id. A @username is looked up exactly — Telegram via
-the userbot first, then the people who started the bot, then the chat's stats — and the
-bot then asks once, «Забанить Имя (@ник) в основном чате?», with the name and @username as
-Telegram has them now, warning when that @username is no longer the one typed. An
-administrator, or somebody already banned, is said so rather than asked about. The ban
-keeps their messages (`revoke_messages` off: it would delete every work they posted).
-`/unbanuser` (same targets) lifts a ban without asking and never kicks a current member.
+chat, typed in a group it bans from that group. Instead of a @username it takes a name
+(`/banuser Courtney Hernandez`, for accounts with no @username — most spam accounts), a
+reply to the person's message (in the DM: a reply to a message forwarded from them; when
+their privacy hides the account, the forward's name is searched), or their numeric id.
+A @username is looked up exactly — Telegram via the userbot first, then the people who
+started the bot, then the chat's stats. A name is searched among the chat's members via the
+userbot (the only source that knows an account that never wrote in the chat), then the
+people who started the bot, then the stats; one word without `@` is tried both ways. When
+a name fits several people the bot lists them as buttons (`без ника · id …` for those
+without a @username) and asks about the one picked. The bot then asks once, «Забанить Имя
+(@ник) в основном чате?», with the name and @username as Telegram has them now, warning when
+that @username is no longer the one typed. An administrator, or somebody already banned, is
+said so rather than asked about. Once the ban lands the chat gets one line, «🚫 Бан: Имя».
+
+**In reply, in the group, it does not ask:** `/banuser` as a reply to the person's own
+message bans at once, deletes the command and posts «🚫 Бан: Имя» in the chat. If the ban
+cannot happen (an administrator, already banned, the bot lacks the right) the bot answers
+under the command and leaves it in place.
+
+The ban keeps their messages (`revoke_messages` off: it would delete every work they
+posted). `/unbanuser` (same targets; a name is searched among the chat's banned) lifts a
+ban without asking and never kicks a current member.
 The bot needs the **ban users** admin right in that chat.
 
 ### Turning the game off (`GAME_ENABLED`)

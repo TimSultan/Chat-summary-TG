@@ -1,4 +1,5 @@
-"""/banuser and /unbanuser: the owner's ban, with one confirmation before it lands."""
+"""/banuser and /unbanuser: the owner's ban -- one confirmation before it lands, except in
+reply to the person's own message in the group, which bans at once and tells the chat."""
 
 import asyncio
 import sys
@@ -23,14 +24,15 @@ TARGET_ID = 555
 class FakeApi:
     def __init__(self, member=None, ban_error=None):
         self.sent, self.edits, self.answered = [], [], []
-        self.banned, self.unbanned = [], []
+        self.banned, self.unbanned, self.deleted = [], [], []
         self.member = member if member is not None else {
             "status": "member", "user": {"id": TARGET_ID, "first_name": "Павел", "username": "Alecsiel"},
         }
         self.ban_error = ban_error
 
     async def send_message(self, chat_id, text, reply_to_message_id=None, reply_markup=None, parse_mode=None):
-        item = {"chat_id": chat_id, "text": text, "reply_markup": reply_markup, "message_id": 100 + len(self.sent)}
+        item = {"chat_id": chat_id, "text": text, "reply_markup": reply_markup,
+                "reply_to": reply_to_message_id, "message_id": 100 + len(self.sent)}
         self.sent.append(item)
         return item
 
@@ -44,6 +46,9 @@ class FakeApi:
 
     async def unban_chat_member(self, chat_id, user_id):
         self.unbanned.append((chat_id, user_id))
+
+    async def delete_message(self, chat_id, message_id):
+        self.deleted.append((chat_id, message_id))
 
     async def answer_callback_query(self, callback_id, text=None):
         self.answered.append(text)
@@ -61,20 +66,46 @@ class FakeRegistry:
 
 
 class FakeTelethon:
-    def __init__(self, entity=None):
+    """The userbot: get_entity for @usernames, iter_participants for the member search
+    (and, with a filter, the banned list)."""
+
+    def __init__(self, entity=None, members=(), banned=()):
         self.entity = entity
+        self.members, self.banned_members = list(members), list(banned)
+        self.searches = []
 
     async def get_entity(self, username):
         if self.entity is None:
             raise ValueError("No user has that username")
         return self.entity
 
+    def iter_participants(self, chat, search=None, filter=None, limit=None):
+        self.searches.append({"chat": chat, "search": search, "filter": filter})
+        pool = self.banned_members if filter is not None else self.members
 
-def _message(text, sender=OWNER, chat_id=DM, reply_to=None):
+        async def found():
+            for member in pool:
+                yield member
+
+        return found()
+
+
+def _member(user_id, first_name, last_name=None, username=None):
+    return SimpleNamespace(id=user_id, first_name=first_name, last_name=last_name, username=username,
+                           bot=False, deleted=False)
+
+
+COURTNEY_ID = 777
+COURTNEY = _member(COURTNEY_ID, "Courtney", "Hernandez")
+
+
+def _message(text, sender=OWNER, chat_id=DM, reply_to=None, forward_origin=None):
     message = {"message_id": 7, "from": sender, "text": text,
                "chat": {"id": chat_id, "type": "private" if chat_id > 0 else "supergroup"}}
     if reply_to is not None:
         message["reply_to_message"] = {"message_id": 6, "from": reply_to}
+        if forward_origin is not None:
+            message["reply_to_message"]["forward_origin"] = forward_origin
     return message
 
 
@@ -83,8 +114,12 @@ class BanCommandTests(unittest.TestCase):
         async def resolve(*args, **kwargs):
             return MAIN_CHAT
 
+        async def resolve_chat(client, chat_ref):
+            return chat_ref
+
         for patcher in (
             patch.object(bot_listener, "_resolve_chat_id", resolve),
+            patch.object(bot_listener, "resolve_chat", resolve_chat),
             patch.object(bot_listener.bot_users, "registry", lambda: FakeRegistry()),
             patch.object(stats, "aggregate_all_time", lambda entry: {}),
         ):
@@ -117,12 +152,15 @@ class BanCommandTests(unittest.TestCase):
         self.assertIn("Забанить Павел (@Alecsiel) в основном чате?", api.sent[-1]["text"])
         self.assertEqual([b["text"] for b in self._buttons(api)], ["🚫 Да, забанить", "Отмена"])
 
-    def test_confirming_bans_in_the_main_chat(self):
+    def test_confirming_bans_in_the_main_chat_and_tells_that_chat(self):
         telethon = FakeTelethon(SimpleNamespace(id=TARGET_ID, first_name="Павел", last_name=None, username="Alecsiel"))
         api = self._command("/banuser @Alecsiel", telethon=telethon)
         self._tap(api, self._buttons(api)[0])
         self.assertEqual(api.banned, [(MAIN_CHAT, TARGET_ID)])
-        self.assertIn("🚫 Бан: Павел (@Alecsiel)", api.edits[-1]["text"])
+        announcement = api.sent[-1]
+        self.assertEqual((announcement["chat_id"], announcement["text"]), (MAIN_CHAT, "🚫 Бан: Павел (@Alecsiel)"))
+        self.assertIsNone(announcement["reply_markup"])
+        self.assertIn("🚫 Бан: Павел (@Alecsiel) в основном чате. Написал об этом в чате.", api.edits[-1]["text"])
         self.assertIn(f"/unbanuser {TARGET_ID}", api.edits[-1]["text"])
         self.assertIsNone(api.edits[-1]["reply_markup"])
 
@@ -146,12 +184,105 @@ class BanCommandTests(unittest.TestCase):
         api = self._command("/banuser @Alecsiel", sender=STRANGER, chat_id=2)
         self.assertIn("только для владельца", api.sent[-1]["text"])
 
-    def test_in_reply_to_a_message_in_a_group_it_bans_that_author_there(self):
-        target = {"id": TARGET_ID, "first_name": "Павел", "username": "Alecsiel"}
-        api = self._command("/banuser", chat_id=GROUP, reply_to=target)
-        self.assertIn("в этом чате", api.sent[-1]["text"])
+    def test_in_reply_in_a_group_it_bans_at_once_deletes_the_command_and_tells_the_chat(self):
+        target = {"id": COURTNEY_ID, "first_name": "Courtney", "last_name": "Hernandez"}
+        api = FakeApi(member={"status": "member", "user": target})
+        self._command("/banuser", api=api, chat_id=GROUP, reply_to=target)
+        self.assertEqual(api.banned, [(GROUP, COURTNEY_ID)])
+        self.assertEqual(api.deleted, [(GROUP, 7)])
+        self.assertEqual(len(api.sent), 1)
+        self.assertEqual((api.sent[0]["chat_id"], api.sent[0]["text"]), (GROUP, "🚫 Бан: Courtney Hernandez"))
+        self.assertIsNone(api.sent[0]["reply_markup"])
+
+    def test_in_reply_in_a_group_to_a_forwarded_post_it_bans_the_poster(self):
+        spammer = {"id": COURTNEY_ID, "first_name": "Courtney", "last_name": "Hernandez"}
+        api = FakeApi(member={"status": "member", "user": spammer})
+        self._command("/banuser", api=api, chat_id=GROUP, reply_to=spammer,
+                      forward_origin={"type": "user", "sender_user": {"id": 999, "first_name": "Чужой"}})
+        self.assertEqual(api.banned, [(GROUP, COURTNEY_ID)])
+        self.assertEqual(api.deleted, [(GROUP, 7)])
+
+    def test_in_reply_in_a_group_an_administrator_is_answered_and_the_command_stays(self):
+        target = {"id": TARGET_ID, "first_name": "Админ"}
+        api = FakeApi(member={"status": "administrator", "user": target})
+        self._command("/banuser", api=api, chat_id=GROUP, reply_to=target)
+        self.assertEqual((api.banned, api.deleted), ([], []))
+        self.assertIn("администратор", api.sent[-1]["text"])
+        self.assertEqual(api.sent[-1]["reply_to"], 7)
+
+    def test_in_reply_in_a_group_a_refused_ban_is_answered_and_the_command_stays(self):
+        target = {"id": TARGET_ID, "first_name": "Павел"}
+        api = FakeApi(ban_error="not enough rights to restrict/unrestrict chat member")
+        self._command("/banuser", api=api, chat_id=GROUP, reply_to=target)
+        self.assertEqual(api.deleted, [])
+        self.assertIn("Не получилось забанить: not enough rights", api.sent[-1]["text"])
+
+    def test_in_reply_in_the_dm_to_a_forward_it_targets_the_forwards_author_not_the_owner(self):
+        courtney = {"id": COURTNEY_ID, "first_name": "Courtney", "last_name": "Hernandez"}
+        api = FakeApi(member={"status": "member", "user": courtney})
+        self._command("/banuser", api=api, reply_to=OWNER,
+                      forward_origin={"type": "user", "sender_user": courtney})
+        self.assertEqual(api.banned, [])
+        self.assertIn(f"Забанить Courtney Hernandez (id {COURTNEY_ID}) в основном чате?", api.sent[-1]["text"])
         self._tap(api, self._buttons(api)[0])
-        self.assertEqual(api.banned, [(GROUP, TARGET_ID)])
+        self.assertEqual(api.banned, [(MAIN_CHAT, COURTNEY_ID)])
+
+    def test_in_reply_in_the_dm_to_a_hidden_forward_it_searches_by_the_name(self):
+        telethon = FakeTelethon(members=[COURTNEY])
+        api = self._command("/banuser", telethon=telethon, reply_to=OWNER,
+                            forward_origin={"type": "hidden_user", "sender_user_name": "Courtney Hernandez"})
+        self.assertEqual(telethon.searches[-1]["search"], "Courtney Hernandez")
+        self._tap(api, self._buttons(api)[0])
+        self.assertEqual(api.banned, [(MAIN_CHAT, COURTNEY_ID)])
+
+    def test_a_name_finds_a_member_with_no_username_in_the_main_chat(self):
+        telethon = FakeTelethon(members=[COURTNEY])
+        api = FakeApi(member={"status": "member",
+                              "user": {"id": COURTNEY_ID, "first_name": "Courtney", "last_name": "Hernandez"}})
+        self._command("/banuser Courtney Hernandez", api=api, telethon=telethon)
+        self.assertEqual(telethon.searches, [{"chat": "Chat", "search": "Courtney Hernandez", "filter": None}])
+        self.assertEqual(api.banned, [])
+        self.assertIn(f"Забанить Courtney Hernandez (id {COURTNEY_ID}) в основном чате?", api.sent[-1]["text"])
+        self._tap(api, self._buttons(api)[0])
+        self.assertEqual(api.banned, [(MAIN_CHAT, COURTNEY_ID)])
+        self.assertEqual((api.sent[-1]["chat_id"], api.sent[-1]["text"]), (MAIN_CHAT, "🚫 Бан: Courtney Hernandez"))
+
+    def test_a_name_several_people_share_lists_them_and_the_pick_asks_before_banning(self):
+        other = _member(778, "Courtney", "Hernandez", username="real_courtney")
+        api = self._command("/banuser Courtney Hernandez", telethon=FakeTelethon(members=[COURTNEY, other]))
+        self.assertIn("нашлось несколько", api.sent[-1]["text"])
+        self.assertEqual([b["text"] for b in self._buttons(api)], [
+            f"Courtney Hernandez · без ника · id {COURTNEY_ID}",
+            "Courtney Hernandez · @real_courtney",
+            "Отмена",
+        ])
+        self._tap(api, self._buttons(api)[0])
+        self.assertEqual(api.banned, [])
+        question = api.edits[-1]
+        self.assertIn("Забанить", question["text"])
+        self.assertEqual([b["text"] for row in question["reply_markup"]["inline_keyboard"] for b in row],
+                         ["🚫 Да, забанить", "Отмена"])
+        api.sent[-1]["text"] = question["text"]
+        self._tap(api, question["reply_markup"]["inline_keyboard"][0][0])
+        self.assertEqual(api.banned, [(MAIN_CHAT, COURTNEY_ID)])
+
+    def test_one_word_is_tried_both_as_a_username_and_as_a_name(self):
+        holder = SimpleNamespace(id=TARGET_ID, first_name="Павел", last_name=None, username="Courtney")
+        api = self._command("/banuser Courtney", telethon=FakeTelethon(holder, members=[COURTNEY]))
+        self.assertEqual(len(self._buttons(api)), 3)  # @Courtney's holder, the member, "Отмена"
+        self.assertEqual(api.banned, [])
+
+    def test_a_name_nobody_has_is_said_plainly(self):
+        api = self._command("/banuser Никто Никтович", telethon=FakeTelethon())
+        self.assertIn("Не нашёл «Никто Никтович» в основном чате", api.sent[-1]["text"])
+        self.assertIsNone(api.sent[-1]["reply_markup"])
+
+    def test_unban_by_name_looks_among_the_banned(self):
+        telethon = FakeTelethon(banned=[COURTNEY])
+        api = FakeApi(member={"status": "kicked", "user": {"id": COURTNEY_ID, "first_name": "Courtney"}})
+        self._command("/unbanuser Courtney Hernandez", api=api, telethon=telethon)
+        self.assertIsNotNone(telethon.searches[-1]["filter"])
+        self.assertEqual(api.unbanned, [(MAIN_CHAT, COURTNEY_ID)])
 
     def test_a_username_is_found_among_the_people_who_started_the_bot(self):
         person = bot_listener.bot_users.Person(

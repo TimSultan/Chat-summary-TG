@@ -502,13 +502,18 @@ PRIVILEGED_MANAGEMENT_USERNAMES = frozenset({"sultan_kembayev"})
 REACTION_DELETE_USERNAMES = frozenset({"sultan_kembayev"})
 REACTION_DELETE_EMOJI = frozenset({"✍", "✍️"})
 
-# "/banuser @username" bans somebody from the main chat; "/unbanuser" lifts it. The
-# owner's alone, kept apart from both lists above for the same reason they are apart
-# from each other.
+# "/banuser @username" (or a name, for an account with no @username) bans somebody from
+# the main chat; "/unbanuser" lifts it. The owner's alone, kept apart from both lists
+# above for the same reason they are apart from each other.
 BAN_COMMAND = "/banuser"
 UNBAN_COMMAND = "/unbanuser"
 BAN_USERNAMES = frozenset({"sultan_kembayev"})
 BAN_CALLBACK_PREFIX = "banuser"
+# How many people a name search offers to pick from; also what fits on one screen of buttons.
+BAN_PICK_LIMIT = 8
+# What can be a Telegram @username: 5-32 letters, digits and "_", starting with a letter
+# (4 for the short ones sold on Fragment). Anything else typed after /banuser is a name.
+_BAN_USERNAME_RE = re.compile(r"^@?[A-Za-z][A-Za-z0-9_]{3,31}$")
 
 
 SHOP_COMMANDS = ("/shop", "/buy", "/coins")
@@ -14027,11 +14032,20 @@ async def maybe_handle_pets_flow_message(
 
 # ------------------------------------------------------------------------- /banuser
 #
-# The owner's ban. "/banuser @username" -- or in reply to somebody's message, or with a
+# The owner's ban. "/banuser @username" -- or a name ("/banuser Courtney Hernandez", for
+# the accounts that have no @username at all, which is most spam accounts), or in reply to
+# somebody's message (in the DM: in reply to a message forwarded from them), or with a
 # numeric id -- removes that person from the main chat (from the group itself when typed
 # there) and keeps them out. The bot first shows WHO it found and asks once: a stale or
 # mistyped @username banning the wrong person cannot be undone by unbanning, since the
-# unbanned person is not put back into the chat. "/unbanuser" lifts a ban without asking.
+# unbanned person is not put back into the chat. A name that fits several people lists
+# them as buttons to pick from. Once the ban lands the chat is told, in one line.
+#
+# Typed in the group in reply to the person's own message it does not ask: the reply
+# points at exactly one account, so nothing can be mistyped. It bans, deletes the
+# command and tells the chat.
+#
+# "/unbanuser" lifts a ban without asking; a name is looked up among the banned.
 
 
 def _is_ban_owner(user: dict | None) -> bool:
@@ -14044,12 +14058,41 @@ def _ban_callback_data(action: str, chat_id, user_id) -> str:
 
 def _parse_ban_callback(data: str) -> tuple[str, int, int] | None:
     parts = (data or "").split(":")
-    if len(parts) != 4 or parts[0] != BAN_CALLBACK_PREFIX or parts[1] not in ("ban", "no"):
+    if len(parts) != 4 or parts[0] != BAN_CALLBACK_PREFIX or parts[1] not in ("ban", "no", "pick"):
         return None
     try:
         return parts[1], int(parts[2]), int(parts[3])
     except ValueError:
         return None
+
+
+def _ban_name_key(text: str | None) -> str:
+    """A name as compared: case and runs of spaces ignored."""
+    return " ".join(str(text or "").casefold().split())
+
+
+def _ban_label(name: str | None, username: str | None, user_id) -> str:
+    """person_label, plus the id when there is no @username: two accounts both called
+    "Courtney Hernandez" are told apart only by it."""
+    label = bot_users.person_label(name, username, user_id)
+    if not username and (name or "").strip():
+        label = f"{label} (id {user_id})"
+    return label
+
+
+def _forwarded_sender(message: dict) -> tuple[dict | None, str]:
+    """Who a forwarded message came from: (their user, "") when Telegram says, or
+    (None, "their name") when their privacy settings hide the account and leave only the
+    name. (None, "") for a message that is not a forward from a person."""
+    origin = message.get("forward_origin") or {}
+    if origin.get("type") == "user" and (origin.get("sender_user") or {}).get("id") is not None:
+        return origin["sender_user"], ""
+    if origin.get("type") == "hidden_user":
+        return None, str(origin.get("sender_user_name") or "").strip()
+    legacy = message.get("forward_from") or {}
+    if legacy.get("id") is not None:
+        return legacy, ""
+    return None, str(message.get("forward_sender_name") or "").strip()
 
 
 async def _find_by_username(telethon_client, entry: str | None, username: str, log=print) -> dict | None:
@@ -14090,6 +14133,171 @@ async def _find_by_username(telethon_client, entry: str | None, username: str, l
     return None
 
 
+async def _search_chat_members(telethon_client, chat_ref, query: str, banned: bool = False) -> list[dict]:
+    """The chat's members -- or, with banned, the people banned from it -- whose first
+    name, last name or @username Telegram matches to `query` (the userbot's member search:
+    Bot API has none). Bots and deleted accounts left out."""
+    chat = await resolve_chat(telethon_client, str(chat_ref))
+    if banned:
+        from telethon.tl.types import ChannelParticipantsKicked
+        members = telethon_client.iter_participants(
+            chat, filter=ChannelParticipantsKicked(q=query), limit=BAN_PICK_LIMIT,
+        )
+    else:
+        members = telethon_client.iter_participants(chat, search=query, limit=BAN_PICK_LIMIT)
+    found = []
+    async for member in members:
+        if getattr(member, "bot", False) or getattr(member, "deleted", False):
+            continue
+        found.append({
+            "id": int(member.id),
+            "name": " ".join(p for p in (getattr(member, "first_name", None), getattr(member, "last_name", None)) if p),
+            "username": getattr(member, "username", None),
+        })
+    return found
+
+
+async def _find_by_name(telethon_client, chat_ref, entry: str | None, query: str, banned: bool = False,
+                        log=print) -> list[dict]:
+    """Everybody a name could mean, most likely first, at most BAN_PICK_LIMIT:
+    the chat's members as Telegram has them now (the userbot's search -- the only source
+    that knows an account which never wrote a word in the chat, as spam accounts mostly
+    don't; with banned, the chat's banned list instead, for /unbanuser); then the people
+    who started the bot; then, only if neither knew anyone, the chat's stats (every
+    recorded day, read in a thread). Names match as text contained in the name, case
+    ignored; the owner picks among them, so a loose match costs one tap and never a ban."""
+    wanted = _ban_name_key(query)
+    found: dict[int, dict] = {}
+
+    def add(user_id, name, username) -> None:
+        if len(found) < BAN_PICK_LIMIT and user_id not in found:
+            found[user_id] = {"id": user_id, "name": name or "", "username": username or None}
+
+    if not wanted:
+        return []
+    if telethon_client is not None and chat_ref:
+        try:
+            members = await asyncio.wait_for(
+                _search_chat_members(telethon_client, chat_ref, query.strip(), banned=banned),
+                timeout=CHAT_RESOLVE_TIMEOUT_SECONDS,
+            )
+        except Exception as e:  # noqa: BLE001 -- the other sources may still know them
+            log(f"[ban] member search for {query!r} failed: {e!r}")
+            members = []
+        for member in members:
+            add(member["id"], member["name"], member["username"])
+    try:
+        for person in await asyncio.to_thread(bot_users.registry().people):
+            if person.user_id.isdigit() and wanted in _ban_name_key(person.name):
+                add(int(person.user_id), person.name, person.username)
+    except Exception as e:  # noqa: BLE001
+        log(f"[ban] could not read who started the bot: {e}")
+    if entry and not found:
+        try:
+            users = await asyncio.to_thread(stats.aggregate_all_time, entry)
+        except Exception as e:  # noqa: BLE001
+            log(f"[ban] could not read the chat's stats: {e}")
+            users = {}
+        for user in users.values():
+            user_id = str(getattr(user, "user_id", "") or "")
+            if user_id.isdigit() and wanted in _ban_name_key(user.display_name):
+                add(int(user_id), user.display_name, user.username)
+    return list(found.values())
+
+
+async def _ban_question(api: TelegramBotAPI, chat_id, target: dict, where: str, asked: str = "",
+                        log=print) -> tuple[str, dict | None]:
+    """The text that asks "ban this person?" and its two buttons -- or, for an
+    administrator or somebody already banned, the line that says so and no buttons.
+    The member as Telegram sees them right now: the current name and @username, and
+    whether they can be banned at all."""
+    member = {}
+    try:
+        member = await api.get_chat_member(chat_id, target["id"])
+    except Exception as e:  # noqa: BLE001 -- never in the chat is still bannable
+        log(f"[ban] getChatMember for {target['id']} failed: {e}")
+    user = member.get("user") or {}
+    label = _ban_label(
+        bot_users.display_name(user) or target.get("name"), user.get("username") or target.get("username"),
+        target["id"],
+    )
+    status = member.get("status")
+    if status in ("creator", "administrator"):
+        return f"{label} -- администратор чата: администратора бот забанить не может.", None
+    if status == "kicked":
+        return f"{label}: уже в бане {where}.", None
+    note = ""
+    if asked and user.get("username") and user["username"].lower() != asked:
+        note = f"\n⚠️ Сейчас у этого человека ник @{user['username']}, не @{asked}."
+    if status in ("left", None) and not note:
+        note = "\nСейчас не в чате -- бан не даст вернуться."
+    return (
+        f"Забанить {label} {where}? Сообщения останутся.{note}",
+        {"inline_keyboard": [[
+            {"text": "🚫 Да, забанить", "callback_data": _ban_callback_data("ban", chat_id, target["id"])},
+            {"text": "Отмена", "callback_data": _ban_callback_data("no", chat_id, target["id"])},
+        ]]},
+    )
+
+
+def _ban_pick_keyboard(chat_id, people: list[dict]) -> dict:
+    """One button per person a name could mean, then "Отмена"."""
+    rows = []
+    for person in people:
+        name = (person.get("name") or "").strip()
+        if len(name) > 40:
+            name = name[:39] + "…"
+        handle = f"@{person['username'].lstrip('@')}" if person.get("username") else "без ника"
+        text = f"{name} · {handle}" if name else handle
+        if not person.get("username"):
+            text += f" · id {person['id']}"
+        rows.append([{"text": text, "callback_data": _ban_callback_data("pick", chat_id, person["id"])}])
+    rows.append([{"text": "Отмена", "callback_data": _ban_callback_data("no", chat_id, 0)}])
+    return {"inline_keyboard": rows}
+
+
+async def _ban_by_reply(api: TelegramBotAPI, message: dict, chat_id, target: dict, log=print) -> None:
+    """/banuser typed in the group in reply to the person's own message: ban at once,
+    delete the command, tell the chat. Anything that stops the ban (an administrator,
+    somebody already banned, the bot lacking the right) is answered under the command
+    instead, which then stays, so the owner sees why."""
+    async def reply(text: str) -> None:
+        try:
+            await api.send_message(chat_id, text, reply_to_message_id=message.get("message_id"), parse_mode=None)
+        except Exception as e:  # noqa: BLE001
+            log(f"[ban] failed to reply: {e}")
+
+    member = {}
+    try:
+        member = await api.get_chat_member(chat_id, target["id"])
+    except Exception as e:  # noqa: BLE001 -- the reply already says who it is
+        log(f"[ban] getChatMember for {target['id']} failed: {e}")
+    user = member.get("user") or {}
+    name = bot_users.display_name(user) or target.get("name") or ""
+    if len(name) > 64:
+        name = name[:63] + "…"
+    public = bot_users.person_label(name, user.get("username") or target.get("username"), target["id"])
+    status = member.get("status")
+    if status in ("creator", "administrator"):
+        await reply(f"{public} -- администратор чата: администратора бот забанить не может.")
+        return
+    if status == "kicked":
+        await reply(f"{public}: уже в бане в этом чате.")
+        return
+    try:
+        await api.ban_chat_member(chat_id, target["id"])
+    except Exception as e:  # noqa: BLE001 -- most often: the bot has no right to ban
+        await reply(f"Не получилось забанить: {e}")
+        log(f"[ban] banning {target['id']} in {chat_id} failed: {e}")
+        return
+    log(f"[ban] {(message.get('from') or {}).get('username')} banned {target['id']} in {chat_id} by reply")
+    await api.delete_message(chat_id, message.get("message_id"))
+    try:
+        await api.send_message(chat_id, f"🚫 Бан: {public}", parse_mode=None)
+    except Exception as e:  # noqa: BLE001
+        log(f"[ban] could not tell {chat_id} about the ban: {e}")
+
+
 async def handle_ban_command(api: TelegramBotAPI, telethon_client, message: dict, command_text: str,
                              home_chat_ref: str | None, known_chat_ids: dict, unban: bool = False,
                              log=print) -> None:
@@ -14123,82 +14331,127 @@ async def handle_ban_command(api: TelegramBotAPI, telethon_client, message: dict
         if chat_id is None:
             await reply("Не нашёл основной чат -- некуда банить.")
             return
+        # The userbot finds the main chat by its configured reference, which it always
+        # can; a bare -100... id it can only while that chat is in its cache.
+        member_chat_ref = home_chat_ref
     else:
         chat_id, where = chat["id"], "в этом чате"
+        member_chat_ref = str(chat_id)
 
     target = None
-    replied = (message.get("reply_to_message") or {}).get("from") or {}
-    argument = command_text.split(maxsplit=1)[1].strip().split()[0] if len(command_text.split()) > 1 else ""
-    if replied.get("id") is not None and not replied.get("is_bot") and not argument:
+    people: list[dict] | None = None
+    name_query = ""
+    replied_message = message.get("reply_to_message") or {}
+    # A forward's author counts only in the DM, where whoever forwarded it is the owner.
+    # In a group the poster is the one to ban, even when what they posted is a forward
+    # (spam mostly is: a channel's ad, forwarded).
+    forwarded_user, forwarded_name = _forwarded_sender(replied_message) if private else (None, "")
+    replied = replied_message.get("from") or {}
+    parts = command_text.split(maxsplit=1)
+    argument = " ".join(parts[1].split()) if len(parts) > 1 else ""
+    asked = ""
+    if not argument and forwarded_user is not None and not forwarded_user.get("is_bot"):
+        # In reply to a message forwarded from them: the forward's author, never whoever
+        # forwarded it (in the DM that is the owner).
+        target = {"id": int(forwarded_user["id"]), "name": bot_users.display_name(forwarded_user),
+                  "username": forwarded_user.get("username")}
+    elif not argument and forwarded_name:
+        name_query = forwarded_name
+    elif not argument and replied.get("id") is not None and not replied.get("is_bot") and not (
+            private and (replied_message.get("forward_origin") or replied_message.get("forward_date"))):
         target = {"id": int(replied["id"]), "name": bot_users.display_name(replied),
                   "username": replied.get("username")}
+        if not private and not unban:
+            await _ban_by_reply(api, message, chat_id, target, log=log)
+            return
     elif argument.isdigit():
         target = {"id": int(argument), "name": "", "username": None}
-    elif argument:
+    elif argument.startswith("@") and _BAN_USERNAME_RE.match(argument):
+        # Written as a @username: that exact username and nothing else.
+        asked = argument.lstrip("@").lower()
         target = await _find_by_username(telethon_client, home_chat_ref, argument, log=log)
         if target is None:
             await reply(
-                f"Не нашёл {argument if argument.startswith('@') else '@' + argument}. "
-                f"Попробуй ответом на сообщение этого человека или по числовому id: {command} 123456789"
+                f"Не нашёл {argument}. Попробуй по имени ({command} Имя Фамилия), "
+                f"ответом на сообщение этого человека или по числовому id: {command} 123456789"
             )
             return
+    elif _BAN_USERNAME_RE.match(argument):
+        # One word that could be either a @username without the @ or a name: both, and
+        # the owner picks when they point at different people.
+        asked = argument.lower()
+        by_username = await _find_by_username(telethon_client, home_chat_ref, argument, log=log)
+        people = [by_username] if by_username else []
+        for person in await _find_by_name(telethon_client, member_chat_ref, home_chat_ref, argument,
+                                          banned=unban, log=log):
+            if all(person["id"] != known["id"] for known in people) and len(people) < BAN_PICK_LIMIT:
+                people.append(person)
+        name_query = argument
+    elif argument:
+        name_query = argument
     else:
         await reply(
-            f"Как пользоваться: {command} @username -- или ответом на сообщение человека, "
-            f"или по числовому id: {command} 123456789."
+            f"Как пользоваться: {command} @username или {command} Имя Фамилия -- "
+            f"или ответом на сообщение человека, или по числовому id: {command} 123456789."
         )
         return
 
-    # The member as Telegram sees them right now: the current name and @username, and
-    # whether they can be banned at all.
-    member = {}
-    try:
-        member = await api.get_chat_member(chat_id, target["id"])
-    except Exception as e:  # noqa: BLE001 -- never in the chat is still bannable
-        log(f"[ban] getChatMember for {target['id']} failed: {e}")
-    user = member.get("user") or {}
-    label = bot_users.person_label(
-        bot_users.display_name(user) or target.get("name"), user.get("username") or target.get("username"),
-        target["id"],
-    )
-    status = member.get("status")
+    if target is None:
+        if people is None:
+            people = await _find_by_name(telethon_client, member_chat_ref, home_chat_ref, name_query,
+                                         banned=unban, log=log)
+        if not people:
+            await reply(
+                f"Не нашёл «{name_query}» {where}. Попробуй ответом на сообщение этого человека "
+                f"или по числовому id: {command} 123456789"
+            )
+            return
+        if len(people) > 1 and not unban:
+            await reply(
+                f"По «{name_query}» нашлось несколько человек. Кого забанить {where}?",
+                reply_markup=_ban_pick_keyboard(chat_id, people),
+            )
+            return
+        if len(people) > 1:
+            listed = "\n".join(
+                f"{_ban_label(p['name'], p['username'], p['id'])}: {command} {p['id']}" for p in people
+            )
+            await reply(f"По «{name_query}» нашлось несколько человек -- выбери по id:\n{listed}")
+            return
+        target = people[0]
+        if asked and (target.get("username") or "").lower() != asked:
+            asked = ""  # found by name: no username was typed to compare with
 
     if unban:
+        member = {}
+        try:
+            member = await api.get_chat_member(chat_id, target["id"])
+        except Exception as e:  # noqa: BLE001
+            log(f"[ban] getChatMember for {target['id']} failed: {e}")
+        user = member.get("user") or {}
+        label = _ban_label(
+            bot_users.display_name(user) or target.get("name"), user.get("username") or target.get("username"),
+            target["id"],
+        )
         try:
             await api.unban_chat_member(chat_id, target["id"])
         except Exception as e:  # noqa: BLE001
             await reply(f"Не получилось разбанить {label}: {e}")
             return
         await reply(
-            f"Бан снят: {label} {where}. Вернуться можно по ссылке-приглашению." if status == "kicked"
+            f"Бан снят: {label} {where}. Вернуться можно по ссылке-приглашению." if member.get("status") == "kicked"
             else f"{label}: не в бане {where} -- ничего не менял."
         )
         log(f"[ban] {actor.get('username')} unbanned {target['id']} in {chat_id}")
         return
 
-    if status in ("creator", "administrator"):
-        await reply(f"{label} -- администратор чата: администратора бот забанить не может.")
-        return
-    if status == "kicked":
-        await reply(f"{label}: уже в бане {where}.")
-        return
-    note = ""
-    asked = argument.lstrip("@").lower() if argument and not argument.isdigit() else ""
-    if asked and user.get("username") and user["username"].lower() != asked:
-        note = f"\n⚠️ Сейчас у этого человека ник @{user['username']}, не @{asked}."
-    if status in ("left", None) and not note:
-        note = "\nСейчас не в чате -- бан не даст вернуться."
-    await reply(
-        f"Забанить {label} {where}? Сообщения останутся.{note}",
-        reply_markup={"inline_keyboard": [[
-            {"text": "🚫 Да, забанить", "callback_data": _ban_callback_data("ban", chat_id, target["id"])},
-            {"text": "Отмена", "callback_data": _ban_callback_data("no", chat_id, target["id"])},
-        ]]},
-    )
+    text, markup = await _ban_question(api, chat_id, target, where, asked, log=log)
+    await reply(text, reply_markup=markup)
 
 
 async def handle_ban_callback(api: TelegramBotAPI, callback: dict, log=print) -> None:
-    """"🚫 Да, забанить" / "Отмена" under a /banuser question. The owner's taps only."""
+    """The buttons under a /banuser message: a person picked from a name search,
+    "🚫 Да, забанить" or "Отмена". The owner's taps only."""
     parsed = _parse_ban_callback(callback.get("data"))
     if parsed is None:
         await api.answer_callback_query(callback["id"])
@@ -14211,26 +14464,55 @@ async def handle_ban_callback(api: TelegramBotAPI, callback: dict, log=print) ->
     await api.answer_callback_query(callback["id"])
     message = callback.get("message") or {}
     where_chat, message_id = (message.get("chat") or {}).get("id"), message.get("message_id")
+    where = "в этом чате" if where_chat == chat_id else "в основном чате"
 
-    async def finish(text: str) -> None:
+    async def finish(text: str, reply_markup=None) -> None:
         try:
-            await api.edit_message_text(where_chat, message_id, text, reply_markup=None, parse_mode=None)
+            await api.edit_message_text(where_chat, message_id, text, reply_markup=reply_markup, parse_mode=None)
         except Exception as e:  # noqa: BLE001
             log(f"[ban] could not update the question: {e}")
 
     if action == "no":
         await finish("Бан отменён.")
         return
+    if action == "pick":
+        text, markup = await _ban_question(
+            api, chat_id, {"id": user_id, "name": "", "username": None}, where, log=log,
+        )
+        await finish(text, markup)
+        return
+
+    # Who it is, for the chat's line: as Telegram has them now, else as the question said.
     question = message.get("text") or ""
-    who = question.removeprefix("Забанить ").split("?", 1)[0] or f"id {user_id}"
+    who = question.removeprefix("Забанить ").split("?", 1)[0].removesuffix(f" {where}") or f"id {user_id}"
+    public = who
+    try:
+        user = (await api.get_chat_member(chat_id, user_id)).get("user") or {}
+        name = bot_users.display_name(user)
+        if len(name) > 64:
+            name = name[:63] + "…"
+        if name or user.get("username"):
+            public = bot_users.person_label(name, user.get("username"), user_id)
+    except Exception as e:  # noqa: BLE001
+        log(f"[ban] getChatMember for {user_id} failed: {e}")
     try:
         await api.ban_chat_member(chat_id, user_id)
     except Exception as e:  # noqa: BLE001 -- most often: the bot has no right to ban
         await finish(f"Не получилось забанить: {e}")
         log(f"[ban] banning {user_id} in {chat_id} failed: {e}")
         return
-    await finish(f"🚫 Бан: {who}. Снять: {UNBAN_COMMAND} {user_id}")
     log(f"[ban] {clicker.get('username')} banned {user_id} in {chat_id}")
+    if where_chat == chat_id:
+        # Asked in the chat itself: the answered question is the chat's line.
+        await finish(f"🚫 Бан: {public}. Снять: {UNBAN_COMMAND} {user_id}")
+        return
+    told = "Написал об этом в чате."
+    try:
+        await api.send_message(chat_id, f"🚫 Бан: {public}", parse_mode=None)
+    except Exception as e:  # noqa: BLE001
+        told = f"Написать в чат не получилось: {e}"
+        log(f"[ban] could not tell {chat_id} about the ban: {e}")
+    await finish(f"🚫 Бан: {who} {where}. {told} Снять: {UNBAN_COMMAND} {user_id}")
 
 
 async def handle_moderator_reaction(api: TelegramBotAPI, cfg, reaction: dict, log=print) -> bool:
