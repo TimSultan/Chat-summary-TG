@@ -1524,6 +1524,26 @@ shared persistent `DATA_DIR`. The background importer applies the migration and 
 older history automatically; do not manually edit or clear production databases. No
 external service or account changes are required.
 
+### «Поделиться портфолио» — a page for clients
+
+Every artist page (and «Мой профиль») has «🔗 Поделиться портфолио»: it shows the artist's
+lasting link with «Скопировать», «Поделиться…» (the phone's share sheet), «Отправить в Telegram»
+(inside the Mini App) and «Открыть ↗». The link is `/p/<token>`: one random token per artist
+(`curator.share_token`, the `shares` table of `curator.sqlite3`, schema version 4), stored
+rather than derived from a secret or the address, so it stays the same for good.
+
+`/p/<token>` is the hall page in its client mode: the artist's works, medals, badges and
+ratings, works sorted «По рейтингу» by default (switchable, not remembered), and nothing to
+follow — no menu, no links to other pages, no post links, no comments or reactions, no
+«Как набраны очки». Its data (`GET /hall/api/share/<token>`, `hall_web.share_payload`) leaves
+out the Telegram handle and link, post links and comment and reaction keys.
+
+**A change of domain.** Links are made under `WEBAPP_PUBLIC_URL`. A `/p/<token>` request that
+arrives at any other address — the one a link was made under before the site moved — is
+sent on (301) to the same path at `WEBAPP_PUBLIC_URL`. So after moving to a new domain, set
+`WEBAPP_PUBLIC_URL` to it and keep the old address pointing at this server (Railway keeps its
+`*.up.railway.app` address alongside a custom domain): every link already sent keeps working.
+
 ### Rating straight from the chat
 
 Under the bot's «Работа принята.» reply to a new `#япокрасил` post, beneath «Оценить работу»,

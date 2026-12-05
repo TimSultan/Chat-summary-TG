@@ -4,6 +4,7 @@ idempotent across tabs and restarts; contest records and their points are never 
 """
 
 import hashlib
+import secrets
 import json
 import re
 import sqlite3
@@ -75,6 +76,14 @@ def database(entry, *, write=False):
                 work TEXT NOT NULL, user_id INTEGER NOT NULL, emoji TEXT NOT NULL,
                 created_at TEXT NOT NULL, PRIMARY KEY (work, user_id));
             PRAGMA user_version=3;
+            """)
+        if db.execute('PRAGMA user_version').fetchone()[0] < 4:
+            # «Поделиться портфолио»: one stable random token per artist (hall_web's /p/<token>).
+            # Stored, not derived from a secret or the address, so a link outlives both.
+            db.executescript("""
+            CREATE TABLE IF NOT EXISTS shares (
+                token TEXT PRIMARY KEY, artist TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+            PRAGMA user_version=4;
             """)
         # Writers acquire SQLite's lock before reading the shared tombstones, so a
         # mutation waiting behind a deletion cannot validate against an old snapshot.
@@ -393,6 +402,30 @@ def rate_from_chat(entry, user_id, work_id, level):
         if state == 'recorded' and count >= MIN_VOTES:
             db.execute('UPDATE works SET published_at=COALESCE(published_at,?) WHERE id=?', (now(), work_id))
         return state, count
+
+
+def share_token(entry, artist_key):
+    """The artist's portfolio link token -- made the first time it is asked for, the same
+    one every time after."""
+    with database(entry, write=True) as db:
+        row = db.execute('SELECT token FROM shares WHERE artist=?', (artist_key,)).fetchone()
+        if row:
+            return row[0]
+        while True:
+            token = secrets.token_urlsafe(8)
+            if not db.execute('SELECT 1 FROM shares WHERE token=?', (token,)).fetchone():
+                break
+        db.execute('INSERT INTO shares VALUES (?,?,?)', (token, artist_key, now()))
+        return token
+
+
+def share_artist(entry, token):
+    """Whose portfolio a token opens, or None."""
+    if not (hall._hall_dir() / hall._key(entry) / 'curator.sqlite3').exists():
+        return None
+    with database(entry) as db:
+        row = db.execute('SELECT artist FROM shares WHERE token=?', (token,)).fetchone()
+        return row[0] if row else None
 
 
 def button(entry, user_id):

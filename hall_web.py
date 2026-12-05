@@ -315,6 +315,34 @@ def inbox_payload(hall: hall_of_fame.Hall, base: str, user_id, link_base: str | 
     return {"count": count, "comments": comments, "works": {k: w for k, w in works.items() if k in under}}
 
 
+_SHARE_TOKEN = re.compile(r"^[A-Za-z0-9_-]{8,32}$")
+
+
+def share_payload(hall: hall_of_fame.Hall, base: str, key: str, entry: str) -> dict | None:
+    """The artist page for a client (/p/<token>): the same works, medals and ratings, and
+    nothing that leads anywhere -- no Telegram handle or link, no post links, no comments or
+    reactions (their keys go, so the photo viewer offers neither)."""
+    data = artist_payload(hall, base, key, None, entry)
+    if data is None:
+        return None
+    artist = data["artist"]
+    for field in ("telegram", "username", "curator"):
+        artist.pop(field, None)
+    for work in artist.get("painted", []) + artist.get("entries", []):
+        for field in ("comment_key", "comments", "reactions", "post_url"):
+            work.pop(field, None)
+        work["author"] = {"key": work["author"]["key"], "name": work["author"]["name"], "avatar": work["author"].get("avatar")}
+    return data
+
+
+def _public_base(request: web.Request) -> str:
+    """Where links to this site point: WEBAPP_PUBLIC_URL when it is set, else this request's
+    own address."""
+    from vote_web import _CFG_KEY
+    configured = getattr(request.app.get(_CFG_KEY), "webapp_public_url", None)
+    return (configured or f"{request.scheme}://{request.host}").rstrip("/")
+
+
 # ----------------------------------------------------------------------------- handlers
 
 
@@ -434,14 +462,60 @@ async def handle_avatar(request: web.Request) -> web.Response:
                         headers={"Cache-Control": "public, max-age=86400"})
 
 
-async def handle_page(request: web.Request) -> web.Response:
+async def handle_share_link(request: web.Request) -> web.Response:
+    """«Поделиться портфолио»: the artist's lasting link, made on the first ask."""
+    key = request.query.get("artist", "")
+    if not _ARTIST_KEY.match(key):
+        raise web.HTTPNotFound()
+    entry, base = request.app[_ENTRY_KEY], request.app[_PREFIX_KEY]
+    public = _public_base(request)
+
+    def work():
+        started = time.perf_counter()
+        if artist_payload(hall_of_fame.snapshot(entry), base, key, None, entry) is None:
+            return web.json_response({"error": "не найдено"}, status=404)
+        path = f"/p/{curator.share_token(entry, key)}"
+        return web.json_response({"path": path, "url": public + path}, headers={
+            "Cache-Control": "no-store", "Server-Timing": f"hall;dur={(time.perf_counter()-started)*1000:.1f}"})
+    return await asyncio.to_thread(work)
+
+
+async def handle_share_data(request: web.Request) -> web.Response:
+    token = request.match_info["token"]
+    if not _SHARE_TOKEN.match(token):
+        raise web.HTTPNotFound()
+    entry = request.app[_ENTRY_KEY]
+
+    def build(hall, base, _):
+        key = curator.share_artist(entry, token)
+        return share_payload(hall, base, key, entry) if key else None
+    return await _serve(request, build)
+
+
+async def handle_share_page(request: web.Request) -> web.Response:
+    """/p/<token>: the client's page. Reached at another address than WEBAPP_PUBLIC_URL --
+    the one a link was made under, before the site moved -- it sends the visitor on to the
+    same path there, so a shared link keeps working through a change of domain (as long as
+    the old address still reaches this server)."""
+    token = request.match_info["token"]
+    if not _SHARE_TOKEN.match(token):
+        raise web.HTTPNotFound()
+    public = _public_base(request)
+    if not public.endswith("://" + request.host):
+        raise web.HTTPMovedPermanently(public + request.path)
+    return web.Response(text=_page(request, token), content_type="text/html")
+
+
+def _page(request: web.Request, share: str = "") -> str:
     bot = request.app[_BOT_KEY]
     bot = bot if re.fullmatch(r'[A-Za-z0-9_]+', bot) else ''
-    return web.Response(
-        text=PAGE_HTML.replace("__PREFIX__", request.app[_PREFIX_KEY]).replace("__BRAND__", HALL_BRAND).replace('__BOT__', bot)
-            .replace("__REACTIONS__", json.dumps(work_reactions.REACTIONS, ensure_ascii=False)),
-        content_type="text/html",
-    )
+    return (PAGE_HTML.replace("__PREFIX__", request.app[_PREFIX_KEY]).replace("__BRAND__", HALL_BRAND)
+            .replace('__BOT__', bot).replace('__SHARE__', share)
+            .replace("__REACTIONS__", json.dumps(work_reactions.REACTIONS, ensure_ascii=False)))
+
+
+async def handle_page(request: web.Request) -> web.Response:
+    return web.Response(text=_page(request), content_type="text/html")
 
 
 def attach(app: web.Application, entry: str, log=print, route_prefix: str = ROUTE_PREFIX,
@@ -477,6 +551,9 @@ def attach(app: web.Application, entry: str, log=print, route_prefix: str = ROUT
         web.get(prefix + "/api/artists/{key}", handle_artist),
         web.get(prefix + "/media/{contest_id}/{name}", handle_media),
         web.get(prefix + "/avatar/{user_id}", handle_avatar),
+        web.get(prefix + "/api/share/link", handle_share_link),
+        web.get(prefix + "/api/share/{token}", handle_share_data),
+        web.get("/p/{token}", handle_share_page),
     ])
     log(f"[hall] mounted at {prefix}")
     return app
@@ -570,6 +647,12 @@ PAGE_HTML = r"""<!doctype html>
   .subTabs { margin: 4px 0 14px; }
   .ratedControls { margin-top: 14px; align-items: center; }
   .profileSort { margin-top: 18px; align-items: center; }
+  .shareBox { margin-top: 14px; }
+  .sharePanel { margin-top: 10px; display: grid; gap: 8px; max-width: 560px; }
+  .sharePanel .search { max-width: none; }
+  .sharePanel .chips { margin-top: 0; }
+  .shareMode #nav { display: none; }
+  .shareMode .brand { cursor: default; }
   .row .nums .score10 b { color: var(--gold); }
   .tag { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--card-hi); color: var(--muted);
          font-size: 12px; font-weight: 600; }
@@ -927,6 +1010,9 @@ PAGE_HTML = r"""<!doctype html>
 const PREFIX = "__PREFIX__";
 const BRAND = "__BRAND__";
 const BOT = "__BOT__";
+// A client's portfolio page (/p/<token>): this artist's works, medals and ratings, and no
+// way anywhere else -- no menu, no links. Empty on every other page.
+const SHARE = "__SHARE__";
 const REACTIONS = __REACTIONS__;   // Telegram's set, 🍌 first (work_reactions.REACTIONS)
 const app = document.getElementById("app");
 const responses = new Map();      // url -> parsed JSON: back and forth costs nothing
@@ -1061,7 +1147,7 @@ function workCard(work, sub, list, index) {
       h("span", {class: placeClass}, work.medal ? `${medal(work.medal)} ${work.place}` : `#${work.place}`),
       h("span", {class: "votes"}, votesLabel(work.votes)),
       talkBadge(list, index), reactBadge(work)),
-    h("a", {class: "foot", href: `#/artist/${work.author.key}`},
+    h(SHARE ? "div" : "a", {class: "foot", href: SHARE ? null : `#/artist/${work.author.key}`},
       avatar(work.author, "s"),
       h("div", {class: "txt"}, h("div", {class: "n"}, work.author.name), sub ? h("div", {class: "sub"}, sub) : null)));
 }
@@ -1337,18 +1423,58 @@ async function screenArtist(key) {
 const workScore = (w) => (w.rating ? w.rating.score : -1);   // unrated last, newest first among them
 const byPlace = (a, b) => (a.place - b.place) || (b.votes - a.votes);
 
+// «🔗 Поделиться портфолио»: the artist's lasting link (/p/<token>, hall_web) to send to
+// a client -- copied, shared, sent in Telegram or opened.
+function shareButton(artist) {
+  const panel = h("div", {class: "sharePanel", hidden: true});
+  const button = h("button", {class: "chip shareButton", type: "button", onclick: async () => {
+    button.disabled = true;
+    try {
+      const {url} = await load(`/share/link?artist=${encodeURIComponent(artist.key)}`);
+      const field = h("input", {class: "search", readonly: true, value: url, "aria-label": "Ссылка на портфолио",
+        onclick: (e) => e.target.select()});
+      const copy = h("button", {class: "chip", type: "button", onclick: async () => {
+        try { await navigator.clipboard.writeText(url); copy.textContent = "Скопировано ✓"; }
+        catch (e) { field.select(); }
+      }}, "Скопировать");
+      const telegram = tg();
+      panel.replaceChildren(field, h("div", {class: "chips"}, copy,
+        navigator.share ? h("button", {class: "chip", type: "button",
+          onclick: () => navigator.share({title: `${artist.name} — портфолио`, url}).catch(() => {})}, "Поделиться…") : null,
+        telegram && telegram.openTelegramLink ? h("button", {class: "chip", type: "button", onclick: () =>
+          telegram.openTelegramLink(`https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(`Портфолио: ${artist.name}`)}`)},
+          "Отправить в Telegram") : null,
+        h("a", {class: "chip", href: url, target: "_blank", rel: "noopener"}, "Открыть ↗")));
+    } catch (e) { panel.replaceChildren(h("p", {class: "error"}, e.message)); }
+    panel.hidden = false;
+    button.disabled = false;
+  }}, "🔗 Поделиться портфолио");
+  return h("div", {class: "shareBox"}, button, panel);
+}
+
+async function screenShare() {
+  app.replaceChildren(h("p", {class: "muted", role: "status"}, "Загрузка портфолио…"));
+  try {
+    const {artist} = await load(`/share/${encodeURIComponent(SHARE)}`);
+    document.title = `${artist.name} · портфолио`;
+    app.replaceChildren(...artistPage(artist, null, true).filter(Boolean));
+  } catch (e) {
+    app.replaceChildren(emptyState(e.message === "Такой страницы нет." ? "Ссылка на портфолио недействительна." : e.message));
+  }
+}
+
 function profileSort() {
   try { return localStorage.getItem(RATED_SORT) === "rating" ? "rating" : "new"; } catch (e) { return "new"; }
 }
 
-function sortChips(current, onChange) {
+function sortChips(current, onChange, remember = true) {
   const ORDERS = [["new", "Последние"], ["rating", "По рейтингу"]];
   const buttons = ORDERS.map(([value, label]) =>
     h("button", {class: "chip" + (value === current ? " on" : ""), type: "button", "aria-pressed": String(value === current),
       onclick: () => {
         if (value === current) return;
         current = value;
-        try { localStorage.setItem(RATED_SORT, value); } catch (e) { /* this visit only */ }
+        if (remember) try { localStorage.setItem(RATED_SORT, value); } catch (e) { /* this visit only */ }
         buttons.forEach((b, i) => { b.classList.toggle("on", ORDERS[i][0] === value); b.setAttribute("aria-pressed", String(ORDERS[i][0] === value)); });
         onChange(value);
       }}, label));
@@ -1357,10 +1483,11 @@ function sortChips(current, onChange) {
 
 // One artist page for both doors to it: #/artist/<key> and «Мой профиль». `ownerTools`,
 // given only on the owner's own page, adds an edit block under each portfolio card.
-function artistPage(artist, ownerTools) {
+function artistPage(artist, ownerTools, share = false) {
   const entries = artist.entries || [], painted = artist.painted || [];
   const rank = artist.rank ? `${artist.rank}-е место среди художников` : "Портфолио художника";
-  let sort = profileSort();
+  // A client sees the best first; the community's own pages keep the reader's choice.
+  let sort = share ? "rating" : profileSort();
   const paintedGrid = h("div", {class: "grid", style: "margin-top:14px"});
   const entriesGrid = h("div", {class: "grid"});
   const draw = () => {
@@ -1384,9 +1511,11 @@ function artistPage(artist, ownerTools) {
           : artist.username ? h("div", {class: "u"}, "@" + artist.username) : null,
         h("div", {class: "muted", style: "margin-top:4px"}, ownerTools ? `${rank} · это вы` : rank))),
     artist.curator_score ? h('p',{class:'chip'}, `🎨 ${artist.curator_score.rank} · ${artist.curator_score.score} / 10 · ${plural(artist.curator_score.works, 'оценённая работа', 'оценённые работы', 'оценённых работ')}`) : null,
-    painted.length + entries.length > 1 ? sortChips(sort, (value) => { sort = value; draw(); }) : null,
-    painted.length || ownerTools ? section('Портфолио #япокрасил', '#/rated', 'Оценки работ',
-      h('p',{class:'lead'},'Оценки и медали этого раздела не добавляют конкурсные очки.'),
+    !share && painted.length + entries.length ? shareButton(artist) : null,
+    painted.length + entries.length > 1 ? sortChips(sort, (value) => { sort = value; draw(); }, !share) : null,
+    painted.length || ownerTools ? section('Портфолио #япокрасил', share ? null : '#/rated', share ? null : 'Оценки работ',
+      h('p',{class:'lead'}, share ? 'Оценки ставят участники сообщества: мастерство, подача, идея, впечатление.'
+        : 'Оценки и медали этого раздела не добавляют конкурсные очки.'),
       ownerTools && painted.length ? h('p',{class:'hint'},'«Изменить» под работой: название и удаление меняют запись на сайте. Пост в Telegram и итоги конкурсов остаются.') : null,
       painted.length ? paintedGrid
         : emptyState('Портфолио пока пусто. Опубликуйте оригинальную работу с изображениями и тегом #япокрасил в чате. После фоновой синхронизации она появится здесь.')) : null,
@@ -1397,7 +1526,7 @@ function artistPage(artist, ownerTools) {
       h("div", {class: "tile"}, h("b", {}, `🥉 ${artist.bronze}`), h("span", {}, "бронза — 3 место")),
       h("div", {class: "tile"}, h("b", {}, artist.works), h("span", {}, "работ в конкурсах")),
       h("div", {class: "tile"}, h("b", {}, artist.votes), h("span", {}, "голосов всего"))),
-    artist.score && artist.score.contests ? section("Как набраны очки", null, null, scoreBreakdown(artist.score)) : null,
+    !share && artist.score && artist.score.contests ? section("Как набраны очки", null, null, scoreBreakdown(artist.score)) : null,
     artist.badges.length ? section("Значки и ачивки", null, null, badgePills(artist.badges)) : null,
     entries.length ? section("Работы", null, null, entriesGrid) : null,
   ];
@@ -1418,7 +1547,7 @@ function paintedCard(work, list, index) {
     h('div',{class:'pic',onclick:()=>openLightbox(list,index)},picture(work.thumb,work.author.name),talkBadge(list,index),reactBadge(work)),
     work.title ? h('h3',{class:'workTitle'},work.title) : null,
     h('div',{class:'votes'},ratingLabel(work)),
-    h('a',{class:'foot',href:`#/artist/${work.author.key}`},avatar(work.author,'s'),
+    h(SHARE ? 'div' : 'a',{class:'foot',href:SHARE ? null : `#/artist/${work.author.key}`},avatar(work.author,'s'),
       h('div',{class:'txt'},h('div',{class:'n'},work.author.name),h('div',{class:'sub'},dayLabel(work.posted_at)))));
 }
 
@@ -1833,7 +1962,7 @@ function showWork(index) {
     reacts,
     avatar(work.author, "m"),
     h("div", {class: "txt"},
-      h("a", {class: "n", href: `#/artist/${work.author.key}`, onclick: (e) => {
+      SHARE ? h("span", {class: "n"}, work.author.name) : h("a", {class: "n", href: `#/artist/${work.author.key}`, onclick: (e) => {
         // Closed through history first, so the photo's own history entry is gone before the
         // profile's is added -- otherwise "back" from the profile lands on nothing.
         e.preventDefault(); afterClose = `#/artist/${work.author.key}`; closeLightbox(false);
@@ -1843,7 +1972,7 @@ function showWork(index) {
       work.text ? h("div", {class: "cap"}, work.text) : null),
     work.comment_key ? h("button", {class: "go talkBtn", type: "button", onclick: () => openComments(work)}, talkLabel(work.comments)) : null,
     work.post_url ? h("a", {class: "go", href: work.post_url, target: "_blank", rel: "noopener"}, "Пост ↗") : null].filter(Boolean));
-  if (work.curator_work && initData()) {
+  if (!SHARE && work.curator_work && initData()) {
     // An administrator also gets «🗑 Удалить» for a #япокрасил work.
     isAdmin().then((yes) => {
       if (yes && lbList[lbIndex] === work && !document.querySelector("#lbInfo .adminDelete")) {
@@ -2071,7 +2200,7 @@ window.addEventListener("popstate", () => {
   if (lbOpen) closeLightbox(true);
   if (afterClose) { const target = afterClose; afterClose = null; location.hash = target; }
 });
-window.addEventListener("hashchange", () => { if (lbOpen) closeLightbox(true); closeComments(); route(); });
+window.addEventListener("hashchange", () => { if (lbOpen) closeLightbox(true); closeComments(); if (!SHARE) route(); });
 
 // ------------------------------------------------------------------- comments
 // A sheet over the photo viewer. Anybody reads; a Telegram user writes. «Анонимно» starts
@@ -2350,12 +2479,19 @@ function bootTelegram() {
 }
 if (window.Telegram && window.Telegram.WebApp) bootTelegram();
 else document.getElementById("tgsdk").addEventListener("load", bootTelegram);
-if (BOT) {
+if (SHARE) {
+  document.body.classList.add("shareMode");
+  document.querySelector(".brand").removeAttribute("href");
+  document.getElementById("footer").textContent = `Портфолио художника · ${BRAND}`;
+  screenShare();
+} else {
+  if (BOT) {
     document.getElementById("footer").replaceChildren(
       `Доска почёта ${BRAND}. Голосование и конкурсы — в боте `,
       h("a", {href: `https://t.me/${BOT}?start=vote`, target: "_blank", rel: "noopener"}, "@" + BOT), ".");
+  }
+  route();
 }
-route();
 </script>
 </body>
 </html>
