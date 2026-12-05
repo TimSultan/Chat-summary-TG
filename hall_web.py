@@ -747,6 +747,11 @@ PAGE_HTML = r"""<!doctype html>
   .votes .ratingMain b { font-weight: 800; }
   .votes .ratingMain .ratingMedal { font-size: 24px; line-height: 1; }
   .votes .ratingMain .ratingScale { font-size: 15px; font-weight: 600; color: var(--muted); }
+  @media (max-width: 360px) {   /* a 320px phone's card: «🥇 8.64 / 10» still on one line */
+    .votes .ratingMain { font-size: 21px; gap: 4px; }
+    .votes .ratingMain .ratingMedal { font-size: 19px; }
+    .votes .ratingMain .ratingScale { font-size: 13px; }
+  }
   /* A contest card's vote count, on its photo: in the flow it ran over the author line. */
   .card .pic .votesBadge { position: absolute; right: 8px; bottom: 8px; padding: 2px 8px; border-radius: 999px;
                            background: rgba(0,0,0,.62); color: #fff; font-size: 12px; font-weight: 700; }
