@@ -1314,10 +1314,15 @@ lands on it; in a plain browser, where nobody is signed in, `/hall` lands on «�
 - **Хронология** — every contest newest first, grouped by month, with its podium; one tap
   opens all its works. Filters: all, итоги недели, тематические.
 - **Художники** — the whole leaderboard, searchable by name or @tag; a second board,
-  «По оценкам работ» (`#/artists/rating`, `GET /hall/api/curator/top`), ranks painters by the
-  average rating of their rated `#япокрасил` works (the profile's «🎨 Мастер · 8.42 / 10»),
-  more rated works first on a tie. Only painters with at least `curator.TOP_MIN_WORKS` (3)
-  rated works are on it. Contest points play no part there.
+  «По оценкам работ» (`#/artists/rating`, `GET /hall/api/curator/top`), ranks painters by their
+  rating (the profile's «🎨 Мастер · 8.42 / 10»), more rated works first on a tie. A painter's
+  rating is the average of their best `curator.RATING_BEST_WORKS` (10) rated `#япокрасил`
+  works — "your rating is your best ten" — so weaker early works stop dragging it down once
+  ten better ones exist. It appears only from `curator.RATING_MIN_WORKS` (3) rated works:
+  under that the profile shows no rating and the painter is not on the board. With more
+  than ten rated works the profile and the board say «13 оценённых работ, в рейте 10 лучших»;
+  the API carries `works` (all rated) and `counted` (those in the average). Contest points
+  play no part there.
 - **Профиль художника** — «Работы: Последние / По рейтингу» orders both its grids (the portfolio
   by score, unrated last; contest works by place, then votes) — the same remembered choice as
   «Оценки работ», sorted in the page with no new request. Then avatar, @tag (a link to Telegram), points / 🥇 gold / 🥈 silver / 🥉 bronze /

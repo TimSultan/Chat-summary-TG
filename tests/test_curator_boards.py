@@ -23,7 +23,8 @@ class Boards(Store):
     def rated(self, work_id, author, posted, levels):
         """A work with these five (or more) votes, so its rating is published."""
         # A colour of its own: the same picture from the same author is one work (a repost).
-        self.add(work_id, author=author, posted=posted, color=(int(work_id) % 256, 90, 40))
+        n = int(work_id)   # far-apart colours: close ones come out of JPEG as the same picture
+        self.add(work_id, author=author, posted=posted, color=(n * 37 % 256, n * 91 % 256, n * 53 % 256))
         for voter, level in enumerate(levels, start=500):
             curator.queue(CHAT, voter, vote=(work_id, level))
 
@@ -71,7 +72,7 @@ class TopArtistTests(Boards, unittest.TestCase):
 
     def setUp(self):
         self.setup_boards()
-        minimum = patch.object(curator, 'TOP_MIN_WORKS', 1)
+        minimum = patch.object(curator, 'RATING_MIN_WORKS', 1)
         minimum.start()
         self.addCleanup(minimum.stop)
 
@@ -111,6 +112,36 @@ class TopMinimumTests(Boards, unittest.TestCase):
         self.add('207', author=30, posted='2026-11-07T12:00:00+00:00', color='blue')
         self.add('208', author=30, posted='2026-11-08T12:00:00+00:00', color='yellow')
         self.assertEqual([a['key'] for a in curator.top_artists(CHAT)], ['40'])
+
+
+class BestTenRatingTests(unittest.TestCase):
+    """An artist's rating is their best ten works: from three rated works, the best ten counted."""
+
+    def test_no_rating_under_three_rated_works(self):
+        self.assertIsNone(curator.artist_average([9.0, 8.0]))
+        self.assertEqual(curator.artist_average([9.0, 8.0, 7.0]), (8.0, 3))
+
+    def test_only_the_best_ten_count(self):
+        scores = [9.0] * 10 + [2.0, 1.0]                  # two weak early works
+        self.assertEqual(curator.artist_average(scores), (9.0, 10))
+        self.assertEqual(curator.artist_average([5.0] * 7), (5.0, 7))
+
+    def test_a_profile_says_how_many_count(self):
+        works = [{'rating': {'score': s}} for s in [9.0] * 10 + [1.0, 1.0]] + [{'rating': None}]
+        self.assertEqual(curator.artist_score(works), {'score': 9.0, 'rank': 'Мастер', 'works': 12, 'counted': 10})
+        self.assertIsNone(curator.artist_score(works[:2]))
+
+
+class BestTenBoardTests(Boards, unittest.TestCase):
+    def setUp(self):
+        self.setup_boards()
+
+    def test_the_board_ranks_by_the_best_ten_too(self):
+        # Artist 40: two works (4.8, 8.0) and eleven more at 8.0 -- the 4.8 falls outside the ten.
+        for i in range(11):
+            self.rated(str(400 + i), 40, f'2026-11-{10 + i:02d}T12:00:00+00:00', [8, 8, 8, 8, 8])
+        top = {a['key']: a for a in curator.top_artists(CHAT)}
+        self.assertEqual((top['40']['score'], top['40']['works'], top['40']['counted']), (8.0, 13, 10))
 
 
 class BoardApiTests(Boards, AsyncTestCase):

@@ -548,21 +548,35 @@ def rank_label(score):
     return 'Мастер' if score >= 8 else 'Эксперт' if score >= 6 else 'Художник' if score >= 4 else 'Начинающий'
 
 
-def artist_score(works):
-    rated = [w['rating']['score'] for w in works if w['rating']]
-    if not rated:
+RATING_MIN_WORKS = 3     # rated works before an artist has a rating at all: one lucky work is no average
+RATING_BEST_WORKS = 10   # an artist's rating is the average of their best this many -- "your best ten"
+TOP_MIN_WORKS = RATING_MIN_WORKS   # the board shows exactly the artists who have a rating
+
+
+def artist_average(scores):
+    """(average, how many counted) for an artist's rated works: the best RATING_BEST_WORKS
+    of them, so a run of early or experimental works does not drag the rating down. None
+    under RATING_MIN_WORKS."""
+    if len(scores) < RATING_MIN_WORKS:
         return None
-    score = sum(rated) / len(rated)
-    return dict(score=round(score, 2), rank=rank_label(score), works=len(rated))
+    best = sorted(scores, reverse=True)[:RATING_BEST_WORKS]
+    return sum(best) / len(best), len(best)
 
 
-TOP_MIN_WORKS = 3   # rated works a painter needs to be on the board: one lucky work is no average
+def artist_score(works):
+    """The artist's rating for their profile, from their works' payloads (artist_average)."""
+    rated = [w['rating']['score'] for w in works if w['rating']]
+    average = artist_average(rated)
+    if average is None:
+        return None
+    score, counted = average
+    return dict(score=round(score, 2), rank=rank_label(score), works=len(rated), counted=counted)
 
 
 def top_artists(entry, base='/hall'):
-    """Painters with at least TOP_MIN_WORKS rated works, ranked by their average score --
-    the same average as each profile's «🎨 Мастер · 8.42 / 10»: the highest first, then the
-    one with more rated works, then by name. One read of the store."""
+    """Painters with a rating (artist_average: from RATING_MIN_WORKS rated works, the best
+    RATING_BEST_WORKS counted) -- the same as each profile's «🎨 Мастер · 8.42 / 10" -- the
+    highest first, then the one with more rated works, then by name. One read of the store."""
     if not (hall._hall_dir() / hall._key(entry) / 'curator.sqlite3').exists():
         return []
     condition = 'NOT is_deleted(w.message_id) AND w.published_at IS NOT NULL'
@@ -578,14 +592,15 @@ def top_artists(entry, base='/hall'):
             artists.setdefault(row['author_id'], (row, []))[1].append(rating['score'])
     ranked = []
     for author_id, (row, scores) in artists.items():
-        if len(scores) < TOP_MIN_WORKS:
+        average = artist_average(scores)
+        if average is None:
             continue
-        score = sum(scores) / len(scores)
+        score, counted = average
         username = (row['username'] or '').lstrip('@')
         ranked.append(dict(key=str(author_id), name=row['name'], username=username or None,
                            telegram=f'https://t.me/{username}' if re.fullmatch(r'[A-Za-z0-9_]{3,}', username) else None,
                            avatar=f'{base}/avatar/{author_id}', score=round(score, 2), rank=rank_label(score),
-                           works=len(scores)))
+                           works=len(scores), counted=counted))
     ranked.sort(key=lambda a: (-a['score'], -a['works'], a['name'].lower()))
     return ranked
 

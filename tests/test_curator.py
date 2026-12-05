@@ -132,7 +132,7 @@ class CuratorStoreTests(Store, unittest.TestCase):
         published = curator.gallery(CHAT, month='2026-12')
         self.assertEqual(published['works'][0]['ratings'], 5)
         self.assertEqual(published['works'][0]['rating']['score'], 8)
-        self.assertEqual(curator.artist_score(published['works'])['score'], 8)
+        self.assertIsNone(curator.artist_score(published['works']))   # one rated work: no artist rating yet
         with patch.dict(os.environ, CURATOR_VOTING_OPEN='0'):
             for user in [16, 21]:
                 self.assertIsNotNone(curator.button(CHAT, user))

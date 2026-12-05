@@ -1433,7 +1433,7 @@ function topRow(artist) {
     avatar(artist, "m"),
     h("div", {class: "who"},
       h("div", {class: "n"}, artist.name),
-      h("div", {class: "b"}, `${artist.rank} · ${plural(artist.works, "оценённая работа", "оценённые работы", "оценённых работ")}`)),
+      h("div", {class: "b"}, `${artist.rank} · ${ratedWorks(artist)}`)),
     h("div", {class: "nums"}, h("div", {class: "pts score10"}, h("b", {}, String(artist.score)), "из 10")));
 }
 
@@ -1451,7 +1451,7 @@ async function screenTopRated() {
   };
   draw("");
   return [h("h1", {}, "Художники"), artistTabs(true),
-    h("p", {class: "lead"}, `По средней оценке работ #япокрасил. В топе — художники, у которых не меньше ${plural(data.min_works, "оценённой работы", "оценённых работ", "оценённых работ")} (работа оценена, когда у неё пять оценок). При равной оценке выше тот, у кого их больше.`),
+    h("p", {class: "lead"}, `Рейт художника — средняя оценка его ${data.best_works} лучших работ #япокрасил. Он появляется, когда оценены хотя бы ${data.min_works} работы (работа оценена, когда у неё пять оценок). При равном рейте выше тот, у кого больше оценённых работ.`),
     h("p", {class: "hint"}, "Звания: начинающий, художник (4+), эксперт (6+), мастер (8+). Конкурсные очки здесь не учитываются."),
     h("div", {class: "section", style: "margin-top:18px"},
       h("input", {class: "search", type: "search", placeholder: "Найти по имени или @нику", oninput: (e) => draw(e.target.value)}),
@@ -1549,8 +1549,9 @@ function clientPortfolio(artist) {
     // Under the name, not beside it: a long @tag would push the name below the photo.
     artist.telegram ? h("div", {class: "contactRow"}, h("a", {class: "chip contact", href: artist.telegram, target: "_blank", rel: "noopener"},
       `✈️ Написать в Telegram · @${artist.username}`)) : null,
-    score ? h("p", {class: "chip clientScore"},
-      `⭐ Средняя оценка работ: ${score.score} из 10 · ${plural(score.works, "работа", "работы", "работ")} · уровень «${score.rank}»`) : null,
+    score ? h("p", {class: "chip clientScore"}, score.counted && score.counted < score.works
+      ? `⭐ Средняя оценка ${score.counted} лучших работ: ${score.score} из 10 · уровень «${score.rank}»`
+      : `⭐ Средняя оценка работ: ${score.score} из 10 · ${plural(score.works, "работа", "работы", "работ")} · уровень «${score.rank}»`) : null,
     painted.length + entries.length > 1 ? sortChips(sort, (value) => { sort = value; draw(); }, false, ["Новые", "Лучшие"], "Сначала:") : null,
     painted.length ? section("Работы", null, null,
       h("p", {class: "lead"}, "Каждую работу оценивают художники сообщества: мастерство, подача, идея и общее впечатление."),
@@ -1574,6 +1575,12 @@ async function screenShare() {
   } catch (e) {
     app.replaceChildren(emptyState(e.message === "Такой страницы нет." ? "Ссылка на портфолио недействительна." : e.message));
   }
+}
+
+// «14 оценённых работ, в рейте 10 лучших»: how many rated works, and how many the rating counts.
+function ratedWorks(score) {
+  const all = plural(score.works, "оценённая работа", "оценённые работы", "оценённых работ");
+  return score.counted && score.counted < score.works ? `${all}, в рейте ${score.counted} лучших` : all;
 }
 
 function profileSort() {
@@ -1622,7 +1629,7 @@ function artistPage(artist, ownerTools) {
         artist.telegram ? h("a", {class: "u", href: artist.telegram, target: "_blank", rel: "noopener"}, "@" + artist.username)
           : artist.username ? h("div", {class: "u"}, "@" + artist.username) : null,
         h("div", {class: "muted", style: "margin-top:4px"}, ownerTools ? `${rank} · это вы` : rank))),
-    artist.curator_score ? h('p',{class:'chip'}, `🎨 ${artist.curator_score.rank} · ${artist.curator_score.score} / 10 · ${plural(artist.curator_score.works, 'оценённая работа', 'оценённые работы', 'оценённых работ')}`) : null,
+    artist.curator_score ? h('p',{class:'chip'}, `🎨 ${artist.curator_score.rank} · ${artist.curator_score.score} / 10 · ${ratedWorks(artist.curator_score)}`) : null,
     painted.length + entries.length ? shareButton(artist) : null,
     painted.length + entries.length > 1 ? sortChips(sort, (value) => { sort = value; draw(); }) : null,
     painted.length || ownerTools ? section('Портфолио #япокрасил', '#/rated', 'Оценки работ',
@@ -1669,7 +1676,7 @@ function curatorRules() {
     h('p',{},'Оценивать работы могут участники Папки художников, которые состоят в ней не меньше суток, — на доске и кнопками в чате. Каждый голосует за работу один раз; свои работы оценивать нельзя. В очередь входят подходящие оригинальные #япокрасил с изображениями за всё время, от новых к старым.'),
     h('p',{},'Оценивайте мастерство, подачу, творческую идею и общее впечатление. Уровни: без медали — 0, бронза — 4, серебро — 6, золото — 8. После 5 подтверждённых оценок результат публикуется; последующие оценки его пересчитывают. От 10 оценок одна самая низкая исключается, если отличается от остальных.'),
     h('p',{},'Реакции и комментарии к исходному посту добавляют до 2 баллов — одного уровня медали. Бонус = минимум из 2 и числа реакций и комментариев / (5 + 2 × средняя оценка). Для высокой оценки бонус набрать сложнее. Пороги медалей: бронза 4+, серебро 6+, золото 8+. Активность обновляется в фоне каждые 5 минут.'),
-    h('p',{},'Рейтинг покраса в профиле — среднее оценённых работ. Звания: начинающий, художник (4+), эксперт (6+), мастер (8+). Эти медали и звания считаются отдельно от итогов недели и месяца.'),
+    h('p',{},'Рейт художника в профиле — средняя оценка его 10 лучших оценённых работ; он появляется от 3 оценённых работ. Звания: начинающий, художник (4+), эксперт (6+), мастер (8+). Эти медали и звания считаются отдельно от итогов недели и месяца.'),
     h('a',{href:'https://www.puttyandpaint.com/info/scores-and-ranks',target:'_blank',rel:'noopener',class:'more'},'Вдохновлено Putty & Paint'));
 }
 
