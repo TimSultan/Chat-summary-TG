@@ -122,6 +122,7 @@ class BanCommandTests(unittest.TestCase):
             patch.object(bot_listener, "resolve_chat", resolve_chat),
             patch.object(bot_listener.bot_users, "registry", lambda: FakeRegistry()),
             patch.object(stats, "aggregate_all_time", lambda entry: {}),
+            patch.dict(bot_listener._ban_joke_times, clear=True),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -176,9 +177,30 @@ class BanCommandTests(unittest.TestCase):
         self.assertEqual(api.banned, [])
         self.assertIn("только для владельца", api.answered[-1])
 
-    def test_anybody_else_typing_it_in_a_group_gets_silence(self):
+    def test_anybody_else_typing_it_in_a_group_gets_a_joke_and_bans_nobody(self):
         api = self._command("/banuser @Alecsiel", sender=STRANGER, chat_id=GROUP)
-        self.assertEqual(api.sent, [])
+        self.assertEqual((api.banned, api.deleted), ([], []))
+        self.assertEqual(len(api.sent), 1)
+        jokes = [j.format(target="@Alecsiel", actor="Кто-то") for j in bot_listener.BAN_JOKES]
+        self.assertIn(api.sent[0]["text"], jokes)
+        self.assertEqual((api.sent[0]["chat_id"], api.sent[0]["reply_to"]), (GROUP, 7))
+
+    def test_anybody_elses_joke_in_reply_names_the_person_replied_to(self):
+        target = {"id": COURTNEY_ID, "first_name": "Courtney", "last_name": "Hernandez"}
+        with patch.object(bot_listener.random, "choice", lambda jokes: jokes[0]):
+            api = self._command("/banuser", sender=STRANGER, chat_id=GROUP, reply_to=target)
+        self.assertEqual(api.sent[-1]["text"], "🚫 Courtney Hernandez забанен(а) на 0 секунд. Срок истёк. С возвращением!")
+        self.assertEqual(api.banned, [])
+
+    def test_anybody_elses_second_joke_within_the_cooldown_is_ignored(self):
+        api = FakeApi()
+        self._command("/banuser @Alecsiel", api=api, sender=STRANGER, chat_id=GROUP)
+        self._command("/banuser @Alecsiel", api=api, sender=STRANGER, chat_id=GROUP)
+        self.assertEqual(len(api.sent), 1)
+
+    def test_anybody_else_with_no_target_or_unbanning_in_a_group_gets_silence(self):
+        self.assertEqual(self._command("/banuser", sender=STRANGER, chat_id=GROUP).sent, [])
+        self.assertEqual(self._command("/unbanuser @Alecsiel", sender=STRANGER, chat_id=GROUP).sent, [])
 
     def test_anybody_else_typing_it_in_the_dm_is_told_no(self):
         api = self._command("/banuser @Alecsiel", sender=STRANGER, chat_id=2)

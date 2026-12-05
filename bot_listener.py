@@ -66,6 +66,7 @@ import re
 import secrets
 import sys
 import tempfile
+import random
 import time
 import traceback
 import uuid
@@ -514,6 +515,19 @@ BAN_PICK_LIMIT = 8
 # What can be a Telegram @username: 5-32 letters, digits and "_", starting with a letter
 # (4 for the short ones sold on Fragment). Anything else typed after /banuser is a name.
 _BAN_USERNAME_RE = re.compile(r"^@?[A-Za-z][A-Za-z0-9_]{3,31}$")
+# /banuser from anybody else in a group: a fake ban, one of these, picked at random.
+# Nobody is banned. {target} is who they pointed at, {actor} who typed it.
+BAN_JOKES = (
+    "🚫 {target} забанен(а) на 0 секунд. Срок истёк. С возвращением!",
+    "🚫 Бан: {target}. Причина: слишком хорошо рисует. Апелляция принята, бан снят.",
+    "🔨 {actor} достаёт банхаммер… и роняет его себе на ногу. {target} остаётся в чате.",
+    "🚫 {target} отправлен(а) в бан… в баню. Пар хороший, возвращайся. 🧖",
+    "⚖️ Суд рассмотрел иск {actor} против {target}. Приговор: нарисовать котика. В бане отказано.",
+    "🚫 Бан: {target}. Шутка. Банит здесь только владелец, а {actor} -- только мечтает.",
+)
+# One joke per person per chat this often; more is ignored, so it cannot flood the chat.
+BAN_JOKE_COOLDOWN_SECONDS = 60
+_ban_joke_times: dict[tuple, float] = {}
 
 
 SHOP_COMMANDS = ("/shop", "/buy", "/coins")
@@ -14046,6 +14060,9 @@ async def maybe_handle_pets_flow_message(
 # command and tells the chat.
 #
 # "/unbanuser" lifts a ban without asking; a name is looked up among the banned.
+#
+# Anybody else typing /banuser in a group gets a fake ban as a joke (BAN_JOKES); nobody
+# is banned. In the DM they are told it is the owner's.
 
 
 def _is_ban_owner(user: dict | None) -> bool:
@@ -14256,6 +14273,40 @@ def _ban_pick_keyboard(chat_id, people: list[dict]) -> dict:
     return {"inline_keyboard": rows}
 
 
+async def _joke_ban(api: TelegramBotAPI, message: dict, command_text: str, log=print) -> None:
+    """/banuser in a group from anybody but the owner: a fake ban, as a joke (BAN_JOKES).
+    Nobody is banned and nothing is looked up -- the target is whoever they replied to, or
+    the words they typed, as typed. With no target at all, or within
+    BAN_JOKE_COOLDOWN_SECONDS of their last joke in this chat, silence."""
+    chat_id = (message.get("chat") or {}).get("id")
+    actor = message.get("from") or {}
+    replied = (message.get("reply_to_message") or {}).get("from") or {}
+    parts = command_text.split(maxsplit=1)
+    target = " ".join(parts[1].split()) if len(parts) > 1 else ""
+    if not target and replied.get("id") is not None:
+        target = bot_users.display_name(replied) or (f"@{replied['username']}" if replied.get("username") else "")
+    if not target:
+        return
+    if len(target) > 64:
+        target = target[:63] + "…"
+    now = time.monotonic()
+    for key, when in list(_ban_joke_times.items()):
+        if now - when >= BAN_JOKE_COOLDOWN_SECONDS:
+            del _ban_joke_times[key]
+    key = (chat_id, actor.get("id"))
+    if key in _ban_joke_times:
+        return
+    _ban_joke_times[key] = now
+    actor_name = bot_users.display_name(actor) or (f"@{actor['username']}" if actor.get("username") else "Кто-то")
+    try:
+        await api.send_message(
+            chat_id, random.choice(BAN_JOKES).format(target=target, actor=actor_name),
+            reply_to_message_id=message.get("message_id"), parse_mode=None,
+        )
+    except Exception as e:  # noqa: BLE001
+        log(f"[ban] could not post the joke: {e}")
+
+
 async def _ban_by_reply(api: TelegramBotAPI, message: dict, chat_id, target: dict, log=print) -> None:
     """/banuser typed in the group in reply to the person's own message: ban at once,
     delete the command, tell the chat. Anything that stops the ban (an administrator,
@@ -14301,8 +14352,8 @@ async def _ban_by_reply(api: TelegramBotAPI, message: dict, chat_id, target: dic
 async def handle_ban_command(api: TelegramBotAPI, telethon_client, message: dict, command_text: str,
                              home_chat_ref: str | None, known_chat_ids: dict, unban: bool = False,
                              log=print) -> None:
-    """/banuser and /unbanuser. The owner only (BAN_USERNAMES); anybody else typing it in
-    a group gets silence, in the DM one line."""
+    """/banuser and /unbanuser. The owner only (BAN_USERNAMES); anybody else typing
+    /banuser in a group gets a fake ban as a joke (/unbanuser: silence), in the DM one line."""
     chat = message.get("chat") or {}
     actor = message.get("from") or {}
     private = chat.get("type") == "private"
@@ -14319,6 +14370,8 @@ async def handle_ban_command(api: TelegramBotAPI, telethon_client, message: dict
     if not _is_ban_owner(actor):
         if private:
             await reply("Эта команда только для владельца бота.")
+        elif not unban:
+            await _joke_ban(api, message, command_text, log=log)
         return
     command = UNBAN_COMMAND if unban else BAN_COMMAND
 

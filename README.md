@@ -240,6 +240,9 @@ under the command and leaves it in place.
 The ban keeps their messages (`revoke_messages` off: it would delete every work they
 posted). `/unbanuser` (same targets; a name is searched among the chat's banned) lifts a
 ban without asking and never kicks a current member.
+
+Anybody else typing `/banuser` in a group (in reply, or with a name) gets a fake ban as a
+joke — one of `BAN_JOKES` at random, bans nobody, at most one per person per chat a minute.
 The bot needs the **ban users** admin right in that chat.
 
 ### Turning the game off (`GAME_ENABLED`)
