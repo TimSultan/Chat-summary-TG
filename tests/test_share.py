@@ -68,14 +68,13 @@ class ShareApiTests(Store, AsyncTestCase):
         await self.link('999', status=404)
         await self.link('../x', status=404)
 
-    async def test_the_client_gets_the_works_and_nothing_that_leads_anywhere(self):
+    async def test_the_client_gets_the_works_and_only_the_telegram_contact(self):
         token = (await self.link('3'))['path'].rsplit('/', 1)[1]
         response = await self.client.get(f'/hall/api/share/{token}')
         self.assertEqual(response.status, 200)
         self.assertIn('Server-Timing', response.headers)
         artist = (await response.json())['artist']
-        for field in ('telegram', 'username', 'curator'):
-            self.assertNotIn(field, artist)
+        self.assertNotIn('curator', artist)
         works = artist['entries'] + artist['painted']
         self.assertTrue(works)
         for work in works:
@@ -83,8 +82,14 @@ class ShareApiTests(Store, AsyncTestCase):
                 self.assertNotIn(field, work)
             self.assertEqual(set(work['author']), {'key', 'name', 'avatar'})
         self.assertIn('badges', artist)
+        # The chat's names mean nothing to a client: the weekly contest is called what it is.
+        self.assertTrue(all(w['contest_title'] == hall_web.CLIENT_WEEKLY_TITLE for w in artist['entries']))
         response = await self.client.get('/hall/api/share/unknowntoken1')
         self.assertEqual(response.status, 404)
+        # The artist's Telegram contact stays: the one way out of the page.
+        token = (await self.link('100'))['path'].rsplit('/', 1)[1]
+        artist = (await (await self.client.get(f'/hall/api/share/{token}')).json())['artist']
+        self.assertEqual((artist['username'], artist['telegram']), ('user100', 'https://t.me/user100'))
 
     async def test_the_page_is_the_hall_in_its_client_mode(self):
         path = (await self.link('100'))['path']
@@ -96,6 +101,12 @@ class ShareApiTests(Store, AsyncTestCase):
         self.assertIn('const SHARE = "";', hall)
         response = await self.client.get('/p/bad')
         self.assertEqual(response.status, 404)
+
+
+class ClientWordingTests(unittest.TestCase):
+    def test_hashtags_leave_the_captions(self):
+        self.assertEqual(hall_web._without_hashtags('#япокрасил Новая работа #wip\n#тег\nГотово! Цена#1 остаётся'),
+                         'Новая работа\nГотово! Цена#1 остаётся')
 
 
 class ShareAfterMovingTests(ShareApiTests):
@@ -125,7 +136,7 @@ class ShareAfterMovingTests(ShareApiTests):
 
 
 class SharePageScriptTests(unittest.TestCase):
-    def test_the_client_page_shows_the_best_first_and_has_no_links(self):
+    def test_the_client_page_shows_the_best_first_and_only_the_contact_link(self):
         node = shutil.which('node')
         if node is None:
             self.skipTest('node is not available')
@@ -143,22 +154,28 @@ class Element {
 }
 const h=(tag,attrs,...children)=>new Element(tag,attrs||{},children);
 const store={hall_rated_sort:'new'};const localStorage={getItem:k=>k in store?store[k]:null,setItem:(k,v)=>{store[k]=v;}};
-const RATED_SORT='hall_rated_sort',SHARE='token123';
+const RATED_SORT='hall_rated_sort',SHARE='token123',BRAND='ЕЧХ';
 const avatar=()=>null,section=(t,a,b,...body)=>h('section',{title:t,more:a},body),emptyState=t=>h('p',{},t),scoreBreakdown=()=>h('div',{},'score'),
   badgePills=()=>h('div',{},'badges'),weekLabel=()=>'',pointsLabel=n=>n+' очков',plural=(n,a,b,c)=>n+' '+c;
 const paintedCard=(w)=>h('article',{id:w.id}),workCard=(w)=>h('article',{id:w.id});
 const workScore = """ + source + r"""
-const artist={name:'A',rank:1,points:5,gold:1,silver:0,bronze:0,works:2,votes:3,badges:[{}],score:{contests:2},
+const artist={name:'A',rank:11,points:5,gold:1,silver:0,bronze:0,works:2,votes:3,badges:[{}],score:{contests:2},
+  username:'artist',telegram:'https://t.me/artist',curator_score:{score:8.97,works:3,rank:'Мастер'},
   painted:[{id:'new',rating:{score:5}},{id:'best',rating:{score:9}}],entries:[{id:'c2',place:2,votes:1},{id:'c1',place:1,votes:3}]};
-const client=h('main',{},artistPage(artist,null,true));
+const client=h('main',{},clientPortfolio(artist));
+const text=JSON.stringify(client);
 assert(!client.findAll(x=>x.tag==='section').some(x=>x.title==='Как набраны очки'));
 assert(!client.findAll(x=>(x.class||'').includes('shareBox')).length);            // no share button for the client
-assert.equal(client.findAll(x=>x.tag==='a').length,0);                             // nothing to follow
+const links=client.findAll(x=>x.tag==='a');
+assert.deepEqual(links.map(a=>a.href),['https://t.me/artist']);                    // the one way out: the contact
 assert(!client.findAll(x=>x.tag==='section').some(x=>x.more));                     // no "Оценки работ" link
+assert(text.includes('11-е место среди художников ЕЧХ'));
+assert(!/#япокрасил|Доска почёта|очк/.test(text));                                  // no hashtag, no hall, no points
 const ids=(root,title)=>root.findAll(x=>x.tag==='section'&&x.title===title)[0].findAll(x=>x.tag==='article').map(x=>x.id);
-assert.deepEqual(ids(client,'Портфолио #япокрасил'),['best','new']);                // the best first, whatever was stored
-assert.deepEqual(ids(client,'Работы'),['c1','c2']);
-client.findAll(x=>x.tag==='button'&&x.children.includes('Последние'))[0].onclick();
+assert.deepEqual(ids(client,'Работы'),['best','new']);                              // the best first, whatever was stored
+assert.deepEqual(ids(client,'Конкурсы ЕЧХ'),['c1','c2']);
+client.findAll(x=>x.tag==='button'&&x.children.includes('Новые'))[0].onclick();
+assert.deepEqual(ids(client,'Работы'),['new','best']);
 assert.equal(store.hall_rated_sort,'new');                                         // a client's choice is not kept
 const own=h('main',{},artistPage(artist));
 assert(own.findAll(x=>x.tag==='section').some(x=>x.title==='Как набраны очки'));
@@ -174,8 +191,9 @@ assert.equal(own.findAll(x=>(x.class||'').includes('shareBox')).length,1);
         self.assertIn('removeAttribute("href")', boot)
         self.assertIn('screenShare();', boot)
         self.assertIn('if (!SHARE) route();', page)
-        self.assertIn('h(SHARE ? "div" : "a", {class: "foot"', page)
-        self.assertIn("h(SHARE ? 'div' : 'a',{class:'foot'", page)
+        self.assertIn('SHARE ? h("div", {class: "foot"}', page)     # contest cards: no link, no repeated author
+        self.assertIn("SHARE ? h('div',{class:'foot'}", page)      # portfolio cards: the date only
+        self.assertIn('brand.replaceChildren(h("span", {class: "cup"}, "🎨"), " Портфолио");', boot)
 
 
 if __name__ == '__main__':

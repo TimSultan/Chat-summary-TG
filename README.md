@@ -1532,11 +1532,16 @@ lasting link with «Скопировать», «Поделиться…» (the p
 (`curator.share_token`, the `shares` table of `curator.sqlite3`, schema version 4), stored
 rather than derived from a secret or the address, so it stays the same for good.
 
-`/p/<token>` is the hall page in its client mode: the artist's works, medals, badges and
-ratings, works sorted «По рейтингу» by default (switchable, not remembered), and nothing to
-follow — no menu, no links to other pages, no post links, no comments or reactions, no
-«Как набраны очки». Its data (`GET /hall/api/share/<token>`, `hall_web.share_payload`) leaves
-out the Telegram handle and link, post links and comment and reaction keys.
+`/p/<token>` is the hall page in its client mode (`clientPortfolio`), worded for somebody who
+has never seen the chat: «🎨 Портфолио» in the header (not the hall), the artist with
+«N-е место среди художников ЕЧХ» and «✈️ Написать в Telegram» — the page's one way out — then
+«⭐ Средняя оценка работ», «Сначала: Новые / Лучшие» (best first by default, not remembered),
+«Работы» with how the ratings and medals work, and «Конкурсы ЕЧХ»: first/second/third places,
+wins and contest works. No hashtags (in headings or captions), no points, no «Как набраны
+очки», no menu, no links to other pages or posts, no comments or reactions; the author is not
+repeated on every card. Its data (`GET /hall/api/share/<token>`, `hall_web.share_payload`)
+drops post links, comment and reaction keys and caption hashtags, and calls the weekly
+contest «Конкурс недели».
 
 **A change of domain.** Links are made under `WEBAPP_PUBLIC_URL`. A `/p/<token>` request that
 arrives at any other address — the one a link was made under before the site moved — is

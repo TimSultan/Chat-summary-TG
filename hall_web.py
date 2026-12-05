@@ -318,20 +318,38 @@ def inbox_payload(hall: hall_of_fame.Hall, base: str, user_id, link_base: str | 
 _SHARE_TOKEN = re.compile(r"^[A-Za-z0-9_-]{8,32}$")
 
 
+_HASHTAG = re.compile(r"(?<![\w#])#[^\s#]+")
+# The chat's own name for its weekly contest means nothing to a stranger.
+CLIENT_WEEKLY_TITLE = "Конкурс недели"
+CLIENT_WEEKLY_BADGE = "Победа в конкурсе недели"
+
+
+def _without_hashtags(text: str) -> str:
+    lines = (" ".join(_HASHTAG.sub("", line).split()) for line in (text or "").splitlines())
+    return "\n".join(line for line in lines if line)
+
+
 def share_payload(hall: hall_of_fame.Hall, base: str, key: str, entry: str) -> dict | None:
     """The artist page for a client (/p/<token>): the same works, medals and ratings, and
-    nothing that leads anywhere -- no Telegram handle or link, no post links, no comments or
-    reactions (their keys go, so the photo viewer offers neither)."""
+    one way out only -- the artist's Telegram contact. No post links, no comments or
+    reactions (their keys go, so the photo viewer offers neither), no hashtags in the
+    captions, and the weekly contest called what a stranger would call it."""
     data = artist_payload(hall, base, key, None, entry)
     if data is None:
         return None
     artist = data["artist"]
-    for field in ("telegram", "username", "curator"):
-        artist.pop(field, None)
+    artist.pop("curator", None)
+    for badge in artist.get("badges", []):
+        if badge.get("weekly"):
+            badge["title"] = CLIENT_WEEKLY_BADGE
     for work in artist.get("painted", []) + artist.get("entries", []):
         for field in ("comment_key", "comments", "reactions", "post_url"):
             work.pop(field, None)
         work["author"] = {"key": work["author"]["key"], "name": work["author"]["name"], "avatar": work["author"].get("avatar")}
+        if work.get("text"):
+            work["text"] = _without_hashtags(work["text"])
+        if work.get("contest_weekly") or work.get("contest_title") == voting.WEEKLY_CONTEST_TITLE:
+            work["contest_title"] = CLIENT_WEEKLY_TITLE
     return data
 
 
@@ -653,6 +671,13 @@ PAGE_HTML = r"""<!doctype html>
   .sharePanel .chips { margin-top: 0; }
   .shareMode #nav { display: none; }
   .shareMode .brand { cursor: default; }
+  .shareMode .card .foot .sub { white-space: normal; }
+  .contactRow { margin-top: 16px; }
+  .contactRow .contact { color: var(--accent); max-width: 100%; overflow-wrap: anywhere; }
+  .profile.clientProfile { flex-wrap: nowrap; }
+  .clientScore { line-height: 1.35; }
+  .clientTiles { grid-template-columns: repeat(4, 1fr); margin-top: 0; }
+  @media (max-width: 720px) { .clientTiles { grid-template-columns: repeat(2, 1fr); } }
   .row .nums .score10 b { color: var(--gold); }
   .tag { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--card-hi); color: var(--muted);
          font-size: 12px; font-weight: 600; }
@@ -716,11 +741,15 @@ PAGE_HTML = r"""<!doctype html>
   .place.p2 { background: var(--silver); color: #1d242c; }
   .place.p3 { background: var(--bronze); color: #2b1608; }
   .votes { padding: 10px 12px 8px; min-width: 0; }
-  .votes .ratingMain { display: flex; align-items: baseline; flex-wrap: wrap; gap: 7px; color: var(--fg);
-                       font-size: 30px; line-height: 1.15; }
+  /* One line in a two-column phone grid: «🥇 9.57 / 10» used to break before «/ 10». */
+  .votes .ratingMain { display: flex; align-items: baseline; flex-wrap: nowrap; gap: 6px; color: var(--fg);
+                       font-size: 26px; line-height: 1.15; white-space: nowrap; }
   .votes .ratingMain b { font-weight: 800; }
-  .votes .ratingMain .ratingMedal { font-size: 30px; line-height: 1; }
-  .votes .ratingMain .ratingScale { font-size: 18px; font-weight: 600; color: var(--muted); }
+  .votes .ratingMain .ratingMedal { font-size: 24px; line-height: 1; }
+  .votes .ratingMain .ratingScale { font-size: 15px; font-weight: 600; color: var(--muted); }
+  /* A contest card's vote count, on its photo: in the flow it ran over the author line. */
+  .card .pic .votesBadge { position: absolute; right: 8px; bottom: 8px; padding: 2px 8px; border-radius: 999px;
+                           background: rgba(0,0,0,.62); color: #fff; font-size: 12px; font-weight: 700; }
   .votes .ratingCount { margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 1.35; }
   .votes .ratingStatus { color: var(--muted); font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }
   .card .foot { display: flex; align-items: center; gap: 8px; padding: 10px; min-width: 0; }
@@ -1145,11 +1174,12 @@ function workCard(work, sub, list, index) {
     h("div", {class: "pic", onclick: () => openLightbox(list, index)},
       picture(work.thumb, work.author.name),
       h("span", {class: placeClass}, work.medal ? `${medal(work.medal)} ${work.place}` : `#${work.place}`),
-      h("span", {class: "votes"}, votesLabel(work.votes)),
+      h("span", {class: "votesBadge"}, votesLabel(work.votes)),
       talkBadge(list, index), reactBadge(work)),
-    h(SHARE ? "div" : "a", {class: "foot", href: SHARE ? null : `#/artist/${work.author.key}`},
-      avatar(work.author, "s"),
-      h("div", {class: "txt"}, h("div", {class: "n"}, work.author.name), sub ? h("div", {class: "sub"}, sub) : null)));
+    SHARE ? h("div", {class: "foot"}, h("div", {class: "txt"}, sub ? h("div", {class: "sub"}, sub) : null))
+      : h("a", {class: "foot", href: `#/artist/${work.author.key}`},
+          avatar(work.author, "s"),
+          h("div", {class: "txt"}, h("div", {class: "n"}, work.author.name), sub ? h("div", {class: "sub"}, sub) : null)));
 }
 
 function badgePills(badges) {
@@ -1452,12 +1482,56 @@ function shareButton(artist) {
   return h("div", {class: "shareBox"}, button, panel);
 }
 
+// The client's page (/p/<token>): the artist's own work first, then the community's
+// contests -- in words a stranger to the chat understands: no hashtags, no points, no chat
+// jargon, the best work first. The one way out is the artist's Telegram contact.
+function clientPortfolio(artist) {
+  const entries = artist.entries || [], painted = artist.painted || [];
+  let sort = "rating";
+  const paintedGrid = h("div", {class: "grid", style: "margin-top:14px"});
+  const entriesGrid = h("div", {class: "grid", style: "margin-top:14px"});
+  const draw = () => {
+    const works = sort === "rating" ? [...painted].sort((a, b) => workScore(b) - workScore(a)) : painted;
+    paintedGrid.replaceChildren(...works.map((w, i) => paintedCard(w, works, i)));
+    const contest = sort === "rating" ? [...entries].sort(byPlace) : entries;
+    entriesGrid.replaceChildren(...contest.map((w, i) =>
+      workCard(w, `${w.contest_title}${w.contest_week ? " · " + weekLabel(w.contest_week) : ""}`, contest, i)));
+  };
+  draw();
+  const score = artist.curator_score;
+  const tile = (value, label) => h("div", {class: "tile"}, h("b", {}, value), h("span", {}, label));
+  return [
+    h("div", {class: "profile clientProfile", style: "margin-top:14px"},
+      avatar(artist, "l"),
+      h("div", {},
+        h("div", {class: "n"}, artist.name),
+        artist.rank ? h("div", {class: "muted", style: "margin-top:4px"}, `${artist.rank}-е место среди художников ${BRAND}`) : null)),
+    // Under the name, not beside it: a long @tag would push the name below the photo.
+    artist.telegram ? h("div", {class: "contactRow"}, h("a", {class: "chip contact", href: artist.telegram, target: "_blank", rel: "noopener"},
+      `✈️ Написать в Telegram · @${artist.username}`)) : null,
+    score ? h("p", {class: "chip clientScore"},
+      `⭐ Средняя оценка работ: ${score.score} из 10 · ${plural(score.works, "работа", "работы", "работ")} · уровень «${score.rank}»`) : null,
+    painted.length + entries.length > 1 ? sortChips(sort, (value) => { sort = value; draw(); }, false, ["Новые", "Лучшие"], "Сначала:") : null,
+    painted.length ? section("Работы", null, null,
+      h("p", {class: "lead"}, "Каждую работу оценивают художники сообщества: мастерство, подача, идея и общее впечатление. "
+        + "Медаль — по средней оценке: 🥉 от 4, 🥈 от 6, 🥇 от 8 из 10."),
+      paintedGrid) : null,
+    entries.length || artist.badges.length ? section(`Конкурсы ${BRAND}`, null, null,
+      h("p", {class: "lead"}, "В конкурсах победителей выбирают голосованием участники сообщества."),
+      entries.length ? h("div", {class: "tiles clientTiles"},
+        tile(`🥇 ${artist.gold}`, "первые места"), tile(`🥈 ${artist.silver}`, "вторые места"),
+        tile(`🥉 ${artist.bronze}`, "третьи места"), tile(String(artist.works), "работ на конкурсах")) : null,
+      artist.badges.length ? h("div", {style: "margin-top:14px"}, badgePills(artist.badges)) : null,
+      entries.length ? entriesGrid : null) : null,
+  ];
+}
+
 async function screenShare() {
   app.replaceChildren(h("p", {class: "muted", role: "status"}, "Загрузка портфолио…"));
   try {
     const {artist} = await load(`/share/${encodeURIComponent(SHARE)}`);
-    document.title = `${artist.name} · портфолио`;
-    app.replaceChildren(...artistPage(artist, null, true).filter(Boolean));
+    document.title = `${artist.name} — портфолио`;
+    app.replaceChildren(...clientPortfolio(artist).filter(Boolean));
   } catch (e) {
     app.replaceChildren(emptyState(e.message === "Такой страницы нет." ? "Ссылка на портфолио недействительна." : e.message));
   }
@@ -1467,8 +1541,8 @@ function profileSort() {
   try { return localStorage.getItem(RATED_SORT) === "rating" ? "rating" : "new"; } catch (e) { return "new"; }
 }
 
-function sortChips(current, onChange, remember = true) {
-  const ORDERS = [["new", "Последние"], ["rating", "По рейтингу"]];
+function sortChips(current, onChange, remember = true, labels = ["Последние", "По рейтингу"], caption = "Работы:") {
+  const ORDERS = [["new", labels[0]], ["rating", labels[1]]];
   const buttons = ORDERS.map(([value, label]) =>
     h("button", {class: "chip" + (value === current ? " on" : ""), type: "button", "aria-pressed": String(value === current),
       onclick: () => {
@@ -1478,16 +1552,15 @@ function sortChips(current, onChange, remember = true) {
         buttons.forEach((b, i) => { b.classList.toggle("on", ORDERS[i][0] === value); b.setAttribute("aria-pressed", String(ORDERS[i][0] === value)); });
         onChange(value);
       }}, label));
-  return h("div", {class: "chips profileSort"}, h("span", {class: "muted"}, "Работы:"), ...buttons);
+  return h("div", {class: "chips profileSort"}, h("span", {class: "muted"}, caption), ...buttons);
 }
 
 // One artist page for both doors to it: #/artist/<key> and «Мой профиль». `ownerTools`,
 // given only on the owner's own page, adds an edit block under each portfolio card.
-function artistPage(artist, ownerTools, share = false) {
+function artistPage(artist, ownerTools) {
   const entries = artist.entries || [], painted = artist.painted || [];
   const rank = artist.rank ? `${artist.rank}-е место среди художников` : "Портфолио художника";
-  // A client sees the best first; the community's own pages keep the reader's choice.
-  let sort = share ? "rating" : profileSort();
+  let sort = profileSort();
   const paintedGrid = h("div", {class: "grid", style: "margin-top:14px"});
   const entriesGrid = h("div", {class: "grid"});
   const draw = () => {
@@ -1511,11 +1584,10 @@ function artistPage(artist, ownerTools, share = false) {
           : artist.username ? h("div", {class: "u"}, "@" + artist.username) : null,
         h("div", {class: "muted", style: "margin-top:4px"}, ownerTools ? `${rank} · это вы` : rank))),
     artist.curator_score ? h('p',{class:'chip'}, `🎨 ${artist.curator_score.rank} · ${artist.curator_score.score} / 10 · ${plural(artist.curator_score.works, 'оценённая работа', 'оценённые работы', 'оценённых работ')}`) : null,
-    !share && painted.length + entries.length ? shareButton(artist) : null,
-    painted.length + entries.length > 1 ? sortChips(sort, (value) => { sort = value; draw(); }, !share) : null,
-    painted.length || ownerTools ? section('Портфолио #япокрасил', share ? null : '#/rated', share ? null : 'Оценки работ',
-      h('p',{class:'lead'}, share ? 'Оценки ставят участники сообщества: мастерство, подача, идея, впечатление.'
-        : 'Оценки и медали этого раздела не добавляют конкурсные очки.'),
+    painted.length + entries.length ? shareButton(artist) : null,
+    painted.length + entries.length > 1 ? sortChips(sort, (value) => { sort = value; draw(); }) : null,
+    painted.length || ownerTools ? section('Портфолио #япокрасил', '#/rated', 'Оценки работ',
+      h('p',{class:'lead'},'Оценки и медали этого раздела не добавляют конкурсные очки.'),
       ownerTools && painted.length ? h('p',{class:'hint'},'«Изменить» под работой: название и удаление меняют запись на сайте. Пост в Telegram и итоги конкурсов остаются.') : null,
       painted.length ? paintedGrid
         : emptyState('Портфолио пока пусто. Опубликуйте оригинальную работу с изображениями и тегом #япокрасил в чате. После фоновой синхронизации она появится здесь.')) : null,
@@ -1526,14 +1598,15 @@ function artistPage(artist, ownerTools, share = false) {
       h("div", {class: "tile"}, h("b", {}, `🥉 ${artist.bronze}`), h("span", {}, "бронза — 3 место")),
       h("div", {class: "tile"}, h("b", {}, artist.works), h("span", {}, "работ в конкурсах")),
       h("div", {class: "tile"}, h("b", {}, artist.votes), h("span", {}, "голосов всего"))),
-    !share && artist.score && artist.score.contests ? section("Как набраны очки", null, null, scoreBreakdown(artist.score)) : null,
+    artist.score && artist.score.contests ? section("Как набраны очки", null, null, scoreBreakdown(artist.score)) : null,
     artist.badges.length ? section("Значки и ачивки", null, null, badgePills(artist.badges)) : null,
     entries.length ? section("Работы", null, null, entriesGrid) : null,
   ];
 }
 
 function ratingLabel(work) {
-  if (!work.rating) return h('div',{class:'ratingStatus'},work.historical ? 'Из архива · без оценки' : `${work.ratings} из 5 оценок`);
+  if (!work.rating) return h('div',{class:'ratingStatus'},SHARE ? 'Пока без оценки'
+    : work.historical ? 'Из архива · без оценки' : `${work.ratings} из 5 оценок`);
   const r = work.rating;
   return h('div',{},
     h('div',{class:'ratingMain'},
@@ -1547,8 +1620,9 @@ function paintedCard(work, list, index) {
     h('div',{class:'pic',onclick:()=>openLightbox(list,index)},picture(work.thumb,work.author.name),talkBadge(list,index),reactBadge(work)),
     work.title ? h('h3',{class:'workTitle'},work.title) : null,
     h('div',{class:'votes'},ratingLabel(work)),
-    h(SHARE ? 'div' : 'a',{class:'foot',href:SHARE ? null : `#/artist/${work.author.key}`},avatar(work.author,'s'),
-      h('div',{class:'txt'},h('div',{class:'n'},work.author.name),h('div',{class:'sub'},dayLabel(work.posted_at)))));
+    SHARE ? h('div',{class:'foot'},h('div',{class:'txt'},h('div',{class:'sub'},dayLabel(work.posted_at))))
+      : h('a',{class:'foot',href:`#/artist/${work.author.key}`},avatar(work.author,'s'),
+          h('div',{class:'txt'},h('div',{class:'n'},work.author.name),h('div',{class:'sub'},dayLabel(work.posted_at)))));
 }
 
 function curatorRules() {
@@ -2481,7 +2555,9 @@ if (window.Telegram && window.Telegram.WebApp) bootTelegram();
 else document.getElementById("tgsdk").addEventListener("load", bootTelegram);
 if (SHARE) {
   document.body.classList.add("shareMode");
-  document.querySelector(".brand").removeAttribute("href");
+  const brand = document.querySelector(".brand");
+  brand.removeAttribute("href");
+  brand.replaceChildren(h("span", {class: "cup"}, "🎨"), " Портфолио");
   document.getElementById("footer").textContent = `Портфолио художника · ${BRAND}`;
   screenShare();
 } else {
