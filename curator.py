@@ -85,6 +85,14 @@ def database(entry, *, write=False):
                 token TEXT PRIMARY KEY, artist TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
             PRAGMA user_version=4;
             """)
+        if db.execute('PRAGMA user_version').fetchone()[0] < 5:
+            # A portfolio link by @username (/@name): the name it was made with, kept, so the
+            # link still opens the same artist after they change their username.
+            db.executescript("""
+            CREATE TABLE IF NOT EXISTS share_names (
+                name TEXT PRIMARY KEY, artist TEXT NOT NULL, created_at TEXT NOT NULL);
+            PRAGMA user_version=5;
+            """)
         # Writers acquire SQLite's lock before reading the shared tombstones, so a
         # mutation waiting behind a deletion cannot validate against an old snapshot.
         if write:
@@ -419,12 +427,38 @@ def share_token(entry, artist_key):
         return token
 
 
-def share_artist(entry, token):
-    """Whose portfolio a token opens, or None."""
+USERNAME = re.compile(r'^[A-Za-z0-9_]{3,32}$')
+
+
+def share_name(entry, artist_key, username):
+    """Keeps @username as the artist's portfolio link name and returns it -- or None when
+    there is no usable username, or another artist's link already uses that name (then the
+    link is /p/<token>)."""
+    name = str(username or '').lstrip('@')
+    if not USERNAME.match(name):
+        return None
+    with database(entry, write=True) as db:
+        row = db.execute('SELECT artist FROM share_names WHERE name=?', (name.lower(),)).fetchone()
+        if row:
+            return name if row[0] == artist_key else None
+        db.execute('INSERT INTO share_names VALUES (?,?,?)', (name.lower(), artist_key, now()))
+        return name
+
+
+def share_artist(entry, ref):
+    """Whose portfolio a link opens: `ref` is a token, or "@name" -- a name a link was made
+    with (kept through a later change of username), or failing that the portfolio author who
+    goes by it now. None when nobody."""
     if not (hall._hall_dir() / hall._key(entry) / 'curator.sqlite3').exists():
         return None
     with database(entry) as db:
-        row = db.execute('SELECT artist FROM shares WHERE token=?', (token,)).fetchone()
+        if ref.startswith('@'):
+            name = ref[1:].lower()
+            row = db.execute('SELECT artist FROM share_names WHERE name=?', (name,)).fetchone() or db.execute(
+                'SELECT CAST(author_id AS TEXT) FROM works WHERE lower(username)=? AND NOT is_deleted(message_id) '
+                'ORDER BY julianday(posted_at) DESC LIMIT 1', (name,)).fetchone()
+        else:
+            row = db.execute('SELECT artist FROM shares WHERE token=?', (ref,)).fetchone()
         return row[0] if row else None
 
 

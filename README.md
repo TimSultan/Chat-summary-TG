@@ -1528,9 +1528,13 @@ external service or account changes are required.
 
 Every artist page (and «Мой профиль») has «🔗 Поделиться портфолио»: it shows the artist's
 lasting link with «Скопировать», «Поделиться…» (the phone's share sheet), «Отправить в Telegram»
-(inside the Mini App) and «Открыть ↗». The link is `/p/<token>`: one random token per artist
-(`curator.share_token`, the `shares` table of `curator.sqlite3`, schema version 4), stored
-rather than derived from a secret or the address, so it stays the same for good.
+(inside the Mini App) and «Открыть ↗». The link carries the artist's Telegram username —
+`/@SeemannP` (`curator.share_name`, the `share_names` table, schema version 5). The name is
+kept when the link is made, so it still opens the same artist after they change their
+username; `/@name` that was never shared opens whoever goes by it now. An artist without a
+username, or whose name another artist's link already holds, gets `/p/<token>`: one random
+token per artist (`curator.share_token`, the `shares` table, schema version 4). Both are
+stored rather than derived from a secret or the address, so they stay the same for good.
 
 `/p/<token>` is the hall page in its client mode (`clientPortfolio`), worded for somebody who
 has never seen the chat: «🎨 Портфолио» in the header (not the hall), the artist with
@@ -1543,7 +1547,7 @@ repeated on every card. Its data (`GET /hall/api/share/<token>`, `hall_web.share
 drops post links, comment and reaction keys and caption hashtags, and calls the weekly
 contest «Конкурс недели».
 
-**A change of domain.** Links are made under `WEBAPP_PUBLIC_URL`. A `/p/<token>` request that
+**A change of domain.** Links are made under `WEBAPP_PUBLIC_URL`. A `/@name` or `/p/<token>` request that
 arrives at any other address — the one a link was made under before the site moved — is
 sent on (301) to the same path at `WEBAPP_PUBLIC_URL`. So after moving to a new domain, set
 `WEBAPP_PUBLIC_URL` to it and keep the old address pointing at this server (Railway keeps its

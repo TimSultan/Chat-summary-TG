@@ -34,7 +34,7 @@ class ShareTokenTests(Store, unittest.TestCase):
             db.executescript('DROP TABLE shares; PRAGMA user_version=3;')
         token = curator.share_token(CHAT, '100')
         with curator.database(CHAT) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 4)
+            self.assertGreaterEqual(db.execute('PRAGMA user_version').fetchone()[0], 4)
         self.assertEqual(curator.share_artist(CHAT, token), '100')
 
 
@@ -60,13 +60,39 @@ class ShareApiTests(Store, AsyncTestCase):
 
     async def test_the_link_is_made_once_and_kept(self):
         first = await self.link('100')
-        self.assertRegex(first['path'], r'^/p/[A-Za-z0-9_-]{8,32}$')
+        self.assertEqual(first['path'], '/@user100')                       # the artist's Telegram username
         self.assertTrue(first['url'].endswith(first['path']))
         self.assertTrue(first['url'].startswith('http://127.0.0.1:'))   # no public address set: this one
         self.assertEqual(await self.link('100'), first)
-        self.assertEqual((await self.link('3'))['path'] != first['path'], True)   # a contest artist too
+        # No username (this contest artist has none): a token instead.
+        self.assertRegex((await self.link('3'))['path'], r'^/p/[A-Za-z0-9_-]{8,32}$')
         await self.link('999', status=404)
         await self.link('../x', status=404)
+
+    async def test_a_username_link_outlives_a_new_username(self):
+        self.assertEqual((await self.link('100'))['path'], '/@user100')
+        with curator.database(CHAT) as db:
+            db.execute("UPDATE works SET username='renamed100'")
+        for ref in ['@user100', '@renamed100', '@USER100']:
+            response = await self.client.get(f'/hall/api/share/{ref}')
+            self.assertEqual(response.status, 200, ref)
+            self.assertEqual((await response.json())['artist']['key'], '100')
+
+    async def test_a_name_another_artists_link_holds_is_not_taken(self):
+        self.assertEqual(curator.share_name(CHAT, '100', 'user100'), 'user100')
+        self.assertIsNone(curator.share_name(CHAT, '555', '@USER100'))
+        self.assertIsNone(curator.share_name(CHAT, '555', 'bad name'))
+        self.assertIsNone(curator.share_name(CHAT, '555', None))
+
+    async def test_a_contest_artist_is_found_by_their_username_now(self):
+        import hall_of_fame as hall
+        hall.save_contest(hall.Contest('later', CHAT, works=[hall.Work('90', 1, 5, 50, 'Contester', author_username='contester')]))
+        hall._cache.clear()
+        response = await self.client.get('/hall/api/share/@contester')
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())['artist']['name'], 'Contester')
+        response = await self.client.get('/hall/api/share/@nobody_at_all')
+        self.assertEqual(response.status, 404)
 
     async def test_the_client_gets_the_works_and_only_the_telegram_contact(self):
         token = (await self.link('3'))['path'].rsplit('/', 1)[1]
@@ -99,8 +125,9 @@ class ShareApiTests(Store, AsyncTestCase):
         self.assertIn(f'const SHARE = "{path.rsplit("/", 1)[1]}";', page)
         hall = await (await self.client.get('/hall')).text()
         self.assertIn('const SHARE = "";', hall)
-        response = await self.client.get('/p/bad')
-        self.assertEqual(response.status, 404)
+        for bad in ['/p/bad', '/@ab', '/@bad-name']:
+            response = await self.client.get(bad)
+            self.assertEqual(response.status, 404, bad)
 
 
 class ClientWordingTests(unittest.TestCase):

@@ -490,22 +490,35 @@ async def handle_share_link(request: web.Request) -> web.Response:
 
     def work():
         started = time.perf_counter()
-        if artist_payload(hall_of_fame.snapshot(entry), base, key, None, entry) is None:
+        data = artist_payload(hall_of_fame.snapshot(entry), base, key, None, entry)
+        if data is None:
             return web.json_response({"error": "не найдено"}, status=404)
-        path = f"/p/{curator.share_token(entry, key)}"
+        # By @username when the artist has one nobody else's link holds; a token otherwise.
+        name = curator.share_name(entry, key, data["artist"].get("username"))
+        path = f"/@{name}" if name else f"/p/{curator.share_token(entry, key)}"
         return web.json_response({"path": path, "url": public + path}, headers={
             "Cache-Control": "no-store", "Server-Timing": f"hall;dur={(time.perf_counter()-started)*1000:.1f}"})
     return await asyncio.to_thread(work)
 
 
+def _share_ref(raw: str) -> str | None:
+    """A link's reference as the page sends it: a token, or "@username"."""
+    if raw.startswith("@"):
+        return raw if curator.USERNAME.match(raw[1:]) else None
+    return raw if _SHARE_TOKEN.match(raw) else None
+
+
 async def handle_share_data(request: web.Request) -> web.Response:
-    token = request.match_info["token"]
-    if not _SHARE_TOKEN.match(token):
+    ref = _share_ref(request.match_info["token"])
+    if ref is None:
         raise web.HTTPNotFound()
     entry = request.app[_ENTRY_KEY]
 
     def build(hall, base, _):
-        key = curator.share_artist(entry, token)
+        key = curator.share_artist(entry, ref)
+        if key is None and ref.startswith("@"):
+            # A contest artist whose portfolio link was never made: by their username now.
+            key = next((a.key for a in hall.artists if (a.username or "").lower() == ref[1:].lower()), None)
         return share_payload(hall, base, key, entry) if key else None
     return await _serve(request, build)
 
@@ -515,13 +528,14 @@ async def handle_share_page(request: web.Request) -> web.Response:
     the one a link was made under, before the site moved -- it sends the visitor on to the
     same path there, so a shared link keeps working through a change of domain (as long as
     the old address still reaches this server)."""
-    token = request.match_info["token"]
-    if not _SHARE_TOKEN.match(token):
+    name = request.match_info.get("name")
+    ref = _share_ref("@" + name if name is not None else request.match_info["token"])
+    if ref is None:
         raise web.HTTPNotFound()
     public = _public_base(request)
     if not public.endswith("://" + request.host):
-        raise web.HTTPMovedPermanently(public + request.path)
-    return web.Response(text=_page(request, token), content_type="text/html")
+        raise web.HTTPMovedPermanently(public + request.raw_path)
+    return web.Response(text=_page(request, ref), content_type="text/html")
 
 
 def _page(request: web.Request, share: str = "") -> str:
@@ -572,6 +586,7 @@ def attach(app: web.Application, entry: str, log=print, route_prefix: str = ROUT
         web.get(prefix + "/api/share/link", handle_share_link),
         web.get(prefix + "/api/share/{token}", handle_share_data),
         web.get("/p/{token}", handle_share_page),
+        web.get("/@{name}", handle_share_page),
     ])
     log(f"[hall] mounted at {prefix}")
     return app
