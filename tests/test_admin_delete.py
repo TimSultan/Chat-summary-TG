@@ -88,7 +88,7 @@ class AdminDeleteTests(Store, AsyncTestCase):
 class AdminDeletePageTests(unittest.TestCase):
     def test_the_button_is_for_administrators_and_portfolio_works_only(self):
         show = hall_web.PAGE_HTML.split('function showWork(index) {', 1)[1].split('\nfunction ', 1)[0]
-        self.assertIn('if (work.curator_work && initData()) {', show)
+        self.assertIn('if (!SHARE && work.curator_work && initData()) {', show)   # never on a client's page
         self.assertIn('isAdmin().then((yes) => {', show)
         self.assertIn('curatorRequest("admin/delete", {work_id: work.id})', hall_web.PAGE_HTML)
 

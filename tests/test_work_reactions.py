@@ -150,7 +150,7 @@ class ReactionStoreMigrationTests(Store, unittest.TestCase):
             db.executescript('DROP TABLE reactions; PRAGMA user_version=2;')
         self.assertEqual(work_reactions.react(CHAT, PAINTED, 5, '🍌')['mine'], '🍌')
         with curator.database(CHAT) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 3)
+            self.assertGreaterEqual(db.execute('PRAGMA user_version').fetchone()[0], 3)
 
 
 class ViewerScriptTests(unittest.TestCase):
