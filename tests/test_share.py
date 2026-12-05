@@ -197,7 +197,7 @@ const links=client.findAll(x=>x.tag==='a');
 assert.deepEqual(links.map(a=>a.href),['https://t.me/artist']);                    // the one way out: the contact
 assert(!client.findAll(x=>x.tag==='section').some(x=>x.more));                     // no "Оценки работ" link
 assert(text.includes('11-е место среди художников ЕЧХ'));
-assert(!/#япокрасил|Доска почёта|очк/.test(text));                                  // no hashtag, no hall, no points
+assert(!/#япокрасил|Доска почёта|очк|Медаль —/.test(text));                         // no hashtag, no hall, no points, no rules
 const ids=(root,title)=>root.findAll(x=>x.tag==='section'&&x.title===title)[0].findAll(x=>x.tag==='article').map(x=>x.id);
 assert.deepEqual(ids(client,'Работы'),['best','new']);                              // the best first, whatever was stored
 assert.deepEqual(ids(client,'Конкурсы ЕЧХ'),['c1','c2']);

@@ -1533,8 +1533,7 @@ function clientPortfolio(artist) {
       `⭐ Средняя оценка работ: ${score.score} из 10 · ${plural(score.works, "работа", "работы", "работ")} · уровень «${score.rank}»`) : null,
     painted.length + entries.length > 1 ? sortChips(sort, (value) => { sort = value; draw(); }, false, ["Новые", "Лучшие"], "Сначала:") : null,
     painted.length ? section("Работы", null, null,
-      h("p", {class: "lead"}, "Каждую работу оценивают художники сообщества: мастерство, подача, идея и общее впечатление. "
-        + "Медаль — по средней оценке: 🥉 от 4, 🥈 от 6, 🥇 от 8 из 10."),
+      h("p", {class: "lead"}, "Каждую работу оценивают художники сообщества: мастерство, подача, идея и общее впечатление."),
       paintedGrid) : null,
     entries.length || artist.badges.length ? section(`Конкурсы ${BRAND}`, null, null,
       h("p", {class: "lead"}, "В конкурсах победителей выбирают голосованием участники сообщества."),
