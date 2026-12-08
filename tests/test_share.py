@@ -184,7 +184,8 @@ const store={hall_rated_sort:'new'};const localStorage={getItem:k=>k in store?st
 const RATED_SORT='hall_rated_sort',SHARE='token123',BRAND='ЕЧХ';
 const avatar=()=>null,section=(t,a,b,...body)=>h('section',{title:t,more:a},body),emptyState=t=>h('p',{},t),scoreBreakdown=()=>h('div',{},'score'),
   badgePills=()=>h('div',{},'badges'),weekLabel=()=>'',pointsLabel=n=>n+' очков',plural=(n,a,b,c)=>n+' '+c;
-const paintedCard=(w)=>h('article',{id:w.id}),workCard=(w)=>h('article',{id:w.id});
+// The mosaic's own layout is MosaicLayoutScriptTests' (test_hall_web); here, its order.
+const mosaic=(works)=>works.map(w=>h('article',{id:w.id})),workCard=(w)=>h('article',{id:w.id});
 const workScore = """ + source + r"""
 const artist={name:'A',rank:11,points:5,gold:1,silver:0,bronze:0,works:2,votes:3,badges:[{}],score:{contests:2},
   username:'artist',telegram:'https://t.me/artist',curator_score:{score:8.97,works:3,rank:'Мастер'},

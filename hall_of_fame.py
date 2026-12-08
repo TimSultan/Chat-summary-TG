@@ -39,6 +39,7 @@ every contest. Every function here is synchronous and touches the disk: the web 
 them in a worker thread, never on the event loop.
 """
 
+import functools
 import hashlib
 import json
 import math
@@ -60,6 +61,16 @@ HALL_DIR = DATA_DIR / "hall_of_fame"
 
 # A square cover per work: three across a phone at 3x density is about this many pixels.
 THUMB_SIDE = 480
+# The whole photo, uncropped, for the artist page's two-column mosaic: one column of a
+# phone at 3x density, or of a wide screen at 1.5x. Any height up to four widths (a tall
+# comic page stays readable), never enlarged. Made the first time it is asked for
+# (preview_file), so it costs nothing for a photo nobody opens.
+PREVIEW_PREFIX = "w_"
+PREVIEW_WIDTH = 800
+PREVIEW_MAX_HEIGHT = 4 * PREVIEW_WIDTH
+# Decoding a big photo is the memory peak of this process: a page of fresh works asks for
+# all its previews at once, and at most this many are made side by side.
+_PREVIEW_SLOTS = threading.BoundedSemaphore(2)
 THUMB_PREFIX = "t_"
 THUMB_QUALITY = 82
 # Behind a letterboxed crop -- the board picture's thumbnail colour (vote_image.THUMB_BG).
@@ -799,6 +810,66 @@ def snapshot(entry: str) -> Hall:
     with _cache_lock:
         _cache[entry] = (signature, hall)
     return hall
+
+
+def make_preview(directory: Path, name: str) -> str | None:
+    """Writes the uncropped preview of photo `name` (PREVIEW_PREFIX + name) and returns its
+    file name, or None when the photo cannot be read -- the page then shows the cover."""
+    try:
+        from PIL import Image, ImageOps
+
+        with _PREVIEW_SLOTS:
+            with Image.open(directory / name) as opened:
+                # A JPEG decodes straight at a fraction of its size: far less memory and time.
+                opened.draft("RGB", (PREVIEW_WIDTH * 2, PREVIEW_MAX_HEIGHT * 2))
+                image = (ImageOps.exif_transpose(opened) or opened).convert("RGB")
+            image.thumbnail((PREVIEW_WIDTH, PREVIEW_MAX_HEIGHT), Image.LANCZOS)
+            preview_name = PREVIEW_PREFIX + name
+            # Its own temporary name per thread: two requests for one new preview must not
+            # write into the same file.
+            temporary = directory / f"{preview_name}.{threading.get_ident()}.tmp"
+            image.save(temporary, "JPEG", quality=THUMB_QUALITY, optimize=True, progressive=True)
+            temporary.replace(directory / preview_name)
+        return preview_name
+    except Exception:  # noqa: BLE001 -- a broken photo costs its preview, nothing else
+        return None
+
+
+def preview_file(entry: str, contest_id: str, name: str) -> Path | None:
+    """media_file, and for a preview name (PREVIEW_PREFIX + a photo's name) that is not
+    made yet, makes it from the photo first. None when there is no such photo."""
+    path = media_file(entry, contest_id, name)
+    if path is not None or not name.startswith(PREVIEW_PREFIX):
+        return path
+    source = name[len(PREVIEW_PREFIX):]
+    if source.startswith((PREVIEW_PREFIX, THUMB_PREFIX)) or media_file(entry, contest_id, source) is None:
+        return None
+    if make_preview(media_dir(entry, contest_id), source) is None:
+        return None
+    return media_file(entry, contest_id, name)
+
+
+def photo_size(path: Path) -> tuple[int, int] | None:
+    """(width, height) of a photo as it is shown -- EXIF rotation applied -- read from its
+    header only, and remembered per file version. None when it cannot be read."""
+    try:
+        version = path.stat().st_mtime_ns
+    except OSError:
+        return None
+    return _photo_size(str(path), version)
+
+
+@functools.lru_cache(maxsize=8192)
+def _photo_size(path: str, version: int) -> tuple[int, int] | None:
+    try:
+        from PIL import Image
+
+        with Image.open(path) as opened:
+            width, height = opened.size
+            orientation = opened.getexif().get(0x0112)
+    except Exception:  # noqa: BLE001
+        return None
+    return (height, width) if orientation in (5, 6, 7, 8) else (width, height)
 
 
 def media_file(entry: str, contest_id: str, name: str) -> Path | None:

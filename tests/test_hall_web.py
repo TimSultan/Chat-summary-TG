@@ -682,5 +682,159 @@ route().then(()=>{
             os.unlink(path)
 
 
+def _image(width, height, orientation=None, color="teal"):
+    import io
+    from PIL import Image
+
+    stream = io.BytesIO()
+    image = Image.new("RGB", (width, height), color)
+    if orientation:
+        exif = Image.Exif()
+        exif[0x0112] = orientation
+        image.save(stream, format="JPEG", exif=exif)
+    else:
+        image.save(stream, format="JPEG")
+    return stream.getvalue()
+
+
+class PortfolioMosaicTests(AsyncTestCase):
+    """The artist page's portfolio: a two-column mosaic of whole works -- each with an
+    uncropped preview, made on its first request, and its proportions in the payload."""
+
+    async def asyncSetUp(self):
+        import curator
+
+        self._temporary = tempfile.TemporaryDirectory()
+        root = Path(self._temporary.name)
+        self._patchers = [
+            patch("voting._voting_dir", return_value=root / "voting"),
+            patch("hall_of_fame._hall_dir", return_value=root / "hall"),
+            patch("stats._stats_dir", return_value=root / "stats"),
+        ]
+        for patcher in self._patchers:
+            patcher.start()
+        hall_of_fame._cache.clear()
+        hall_of_fame._photo_size.cache_clear()
+        curator.initialize(CHAT)
+        for work_id, image in (("100", _image(300, 900)), ("101", _image(2000, 1000)),
+                               ("102", _image(400, 200, orientation=6))):
+            curator.add_work(CHAT, work_id=work_id, author_id=100, name="Аня", username="anya",
+                             text="#япокрасил", posted_at=f"2026-11-0{int(work_id) - 99}T12:00:00+00:00",
+                             message_id=int(work_id), images=[(f"c_{work_id}.jpg", image)])
+        self.media = hall_of_fame.media_dir(CHAT, "curator")
+        app = vote_web.create_app(
+            SimpleNamespace(telegram_bot_token="x"), CHAT, lambda user: False, log=lambda *_: None,
+            attach=lambda a: hall_web.attach(a, CHAT, log=lambda *_: None),
+        )
+        self.client = TestClient(TestServer(app))
+        await self.client.start_server()
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        for patcher in self._patchers:
+            patcher.stop()
+        hall_of_fame._cache.clear()
+        self._temporary.cleanup()
+
+    def _painted(self):
+        artist = hall_web.artist_payload(hall_of_fame.snapshot(CHAT), P, "100", None, entry=CHAT)["artist"]
+        return {w["id"]: w for w in artist["painted"]}
+
+    def test_each_portfolio_work_carries_its_uncropped_preview_and_proportions(self):
+        painted = self._painted()
+        self.assertEqual(painted["100"]["preview"], f"{P}/media/curator/w_c_100.jpg")
+        self.assertEqual((painted["100"]["w"], painted["100"]["h"]), (300, 900))
+        self.assertEqual((painted["101"]["w"], painted["101"]["h"]), (2000, 1000))
+        # As shown: a photo its camera stored sideways is reported upright.
+        self.assertEqual((painted["102"]["w"], painted["102"]["h"]), (200, 400))
+        # Nothing is made until somebody asks for it.
+        self.assertFalse(list(self.media.glob("w_*")))
+
+    def test_the_other_galleries_get_no_previews(self):
+        import curator
+
+        works = curator.gallery(CHAT, P, None, month="all")["works"] + curator.gallery(CHAT, P, None, author=100)["works"]
+        self.assertTrue(works)
+        self.assertFalse([w for w in works if "preview" in w or "w" in w])
+
+    async def test_a_preview_is_the_whole_photo_made_once_on_its_first_request(self):
+        from io import BytesIO
+        from PIL import Image
+
+        sizes = {}
+        for name in ("w_c_100.jpg", "w_c_101.jpg", "w_c_102.jpg"):
+            response = await self.client.get(f"{P}/media/curator/{name}")
+            self.assertEqual(response.status, 200)
+            sizes[name] = Image.open(BytesIO(await response.read())).size
+        self.assertEqual(sizes, {
+            "w_c_100.jpg": (300, 900),    # never enlarged, never cropped to a square
+            "w_c_101.jpg": (800, 400),    # down to PREVIEW_WIDTH, proportions kept
+            "w_c_102.jpg": (200, 400),    # turned upright
+        })
+        made = (self.media / "w_c_101.jpg").stat().st_mtime_ns
+        self.assertEqual((await self.client.get(f"{P}/media/curator/w_c_101.jpg")).status, 200)
+        self.assertEqual((self.media / "w_c_101.jpg").stat().st_mtime_ns, made)
+        self.assertFalse(list(self.media.glob("*.tmp")))
+
+    async def test_only_a_preview_of_an_existing_photo_is_made(self):
+        for name in ("w_missing.jpg", "w_w_c_100.jpg", "w_t_c_100.jpg", "w_..jpg"):
+            self.assertEqual((await self.client.get(f"{P}/media/curator/{name}")).status, 404, name)
+        self.assertFalse(list(self.media.glob("w_*")))
+
+
+class MosaicLayoutScriptTests(unittest.TestCase):
+    def test_tiles_go_to_the_shorter_column_whole_and_without_a_frame(self):
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('node is not available')
+        source = hall_web.PAGE_HTML.split('function mosaic(works, extra) {', 1)[1].split('\nfunction curatorRules() {', 1)[0]
+        script = r'''
+const assert=require('node:assert/strict');
+class Element {
+  constructor(tag,attrs,children){this.tag=tag;this.attrs=attrs||{};this.children=children.flat(Infinity);this.listeners={};}
+  append(...c){this.children.push(...c.filter(x=>x!==null&&x!==undefined));}
+  addEventListener(type,fn){this.listeners[type]=fn;}
+}
+const h=(tag,attrs,...children)=>new Element(tag,attrs,children.filter(x=>x!==null&&x!==undefined&&x!==false));
+const picture=()=>h('div',{class:'noPic'});
+const talkBadge=()=>null, reactBadge=()=>null, openLightbox=()=>{};
+const medal=p=>p===1?'🥇':p===2?'🥈':p===3?'🥉':'';
+''' + '\nfunction mosaic(works, extra) {' + source + r'''
+const work=(id,w,h,extra)=>Object.assign({id,author:{name:'A'},thumb:`t_${id}`,preview:`w_${id}`,w,h},extra);
+const works=[work('tall',100,300),work('a',100,100),work('b',100,100),work('c',100,100),work('d',100,100)];
+const [left,right]=mosaic(works);
+assert.equal(left.attrs.class,'mcol');
+const ids=col=>col.children.map(t=>t.children[0].children[0].attrs.src);
+assert.deepEqual(ids(left),['w_tall','w_d']);       // the tall one fills the left column...
+assert.deepEqual(ids(right),['w_a','w_b','w_c']);  // ...as three squares fill the right
+const pic=left.children[0].children[0];
+assert.equal(left.children[0].tag,'figure');
+assert.equal(pic.attrs.class,'mpic');
+assert.equal(pic.attrs.style,'aspect-ratio:100/300');
+// The score and title over the lower edge; the cover if the preview cannot load.
+const rated=mosaic([work('r',4,5,{title:'Дракон',rating:{score:8.4,medal:1}})])[0].children[0];
+const cap=rated.children[0].children.find(c=>c.attrs.class==='mcap');
+assert.deepEqual(cap.children.map(c=>c.children.join('')),['Дракон','🥇 8.4']);
+const img=rated.children[0].children[0];
+img.listeners.error();
+assert.equal(img.src,'t_r');
+// The owner's edit block goes under the tile.
+const owned=mosaic([work('o',1,1)],w=>h('details',{class:'ownerEdit'}))[0].children[0];
+assert.equal(owned.children[1].tag,'details');
+// No proportions known: no fixed shape, and still the tile.
+assert.equal(mosaic([work('x')])[0].children[0].children[0].attrs.style,null);
+'''
+        result = subprocess.run([node, '-e', script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_artist_pages_draw_the_portfolio_as_the_mosaic(self):
+        for start, end in (('function artistPage(artist, ownerTools) {', '\nfunction ratingLabel('),
+                           ('function clientPortfolio(artist) {', '\nasync function screenShare(')):
+            body = hall_web.PAGE_HTML.split(start, 1)[1].split(end, 1)[0]
+            self.assertIn('h("div", {class: "mosaic"})', body)
+            self.assertIn('mosaic(works', body)
+            self.assertNotIn('paintedCard(', body)
+
+
 if __name__ == "__main__":
     unittest.main()

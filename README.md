@@ -1342,7 +1342,11 @@ lands on it; in a plain browser, where nobody is signed in, `/hall` lands on «�
   play no part there.
 - **Профиль художника** — «Работы: Последние / По рейтингу» orders both its grids (the portfolio
   by score, unrated last; contest works by place, then votes) — the same remembered choice as
-  «Оценки работ», sorted in the page with no new request. Then avatar, @tag (a link to Telegram), points / 🥇 gold / 🥈 silver / 🥉 bronze /
+  «Оценки работ», sorted in the page with no new request. The portfolio is a two-column
+  mosaic of whole works — no frame, no crop — each tile in the shorter column. Its picture is
+  an uncropped preview (`w_<photo>`, at most 800 px wide, made on its first request, at most
+  two at a time); the artist payloads alone carry it with the photo's `w`/`h`, so every tile
+  keeps its shape before it loads. The client page (`/p/<token>`) draws the same mosaic. Then avatar, @tag (a link to Telegram), points / 🥇 gold / 🥈 silver / 🥉 bronze /
   works / votes, how the points add up, the badges (each weekly win is the same 🏆 with a count; each thematic contest is
   its own badge — the one the administrator gave it when collecting, 🏅 if none), and every
   work they entered.

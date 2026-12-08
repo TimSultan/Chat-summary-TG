@@ -243,7 +243,8 @@ const store={};const localStorage={getItem:k=>k in store?store[k]:null,setItem:(
 const RATED_SORT='hall_rated_sort';
 const avatar=()=>null,section=(t,a,b,...body)=>h('section',{title:t},body),emptyState=t=>h('p',{},t),scoreBreakdown=()=>null,
   badgePills=()=>null,weekLabel=()=>'',pointsLabel=n=>n+' очков',plural=(n,a,b,c)=>n+' '+c;
-const paintedCard=(w)=>h('article',{id:w.id});
+// The mosaic's own layout is MosaicLayoutScriptTests' (test_hall_web); here, its order.
+const mosaic=(works)=>works.map(w=>h('article',{id:w.id}));
 const workCard=(w)=>h('article',{id:w.id});
 const workScore = """ + source + r"""
 const artist={name:'A',rank:1,points:0,gold:0,silver:0,bronze:0,works:3,votes:0,badges:[],score:{contests:0},
