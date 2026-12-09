@@ -163,7 +163,7 @@ class ViewerScriptTests(unittest.TestCase):
     def test_a_work_opens_on_its_first_photo(self):
         """showWork resets the strip to the first photo; on a hidden strip that was ignored
         and the browser restored the previous work's photo instead."""
-        body = hall_web.PAGE_HTML.split('function openLightbox(list, index) {', 1)[1].split('\n}', 1)[0]
+        body = hall_web.PAGE_HTML.split('function openLightbox(list, index, tools = null) {', 1)[1].split('\n}', 1)[0]
         self.assertLess(body.index('lb.hidden = false'), body.index('showWork(index)'))
         self.assertIn('strip.scrollLeft = 0;', hall_web.PAGE_HTML.split('function showWork(index) {', 1)[1].split('\n}', 1)[0])
 

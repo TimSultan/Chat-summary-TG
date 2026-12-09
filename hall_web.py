@@ -799,13 +799,13 @@ PAGE_HTML = r"""<!doctype html>
   .place.p2 { background: var(--silver); color: #1d242c; }
   .place.p3 { background: var(--bronze); color: #2b1608; }
   .votes { padding: 10px 12px 8px; min-width: 0; }
-  /* One line in a two-column phone grid: «🥇 9.57 / 10» used to break before «/ 10». */
+  /* One line in a two-column phone grid: the medal and «9.57». */
   .votes .ratingMain { display: flex; align-items: baseline; flex-wrap: nowrap; gap: 6px; color: var(--fg);
                        font-size: 26px; line-height: 1.15; white-space: nowrap; }
   .votes .ratingMain b { font-weight: 800; }
   .votes .ratingMain .ratingMedal { font-size: 24px; line-height: 1; }
   .votes .ratingMain .ratingScale { font-size: 15px; font-weight: 600; color: var(--muted); }
-  @media (max-width: 360px) {   /* a 320px phone's card: «🥇 8.64 / 10» still on one line */
+  @media (max-width: 360px) {   /* a 320px phone's card: the medal and «8.64» still on one line */
     .votes .ratingMain { font-size: 21px; gap: 4px; }
     .votes .ratingMain .ratingMedal { font-size: 19px; }
     .votes .ratingMain .ratingScale { font-size: 13px; }
@@ -843,9 +843,15 @@ PAGE_HTML = r"""<!doctype html>
   .mcap .mt { font-size: 13px; font-weight: 700; }
   .mcap .mw { font-size: 12px; font-weight: 700; color: #ffd66b; }
   .mcap .ms { font-size: 12px; font-weight: 600; color: rgba(255,255,255,.88); }
-  .mcap .ms b { font-size: 14px; font-weight: 800; color: #fff; }
-  @media (max-width: 360px) { .mcap { padding: 18px 8px 6px; } .mcap .ms b { font-size: 13px; } }
-  .mtile .ownerEdit { margin-top: 6px; }
+  .mcap .ms b { font-size: 16px; font-weight: 800; color: #fff; }
+  .mcap .ms b .banana { font-size: 1.15em; }
+  @media (max-width: 360px) { .mcap { padding: 18px 8px 6px; } .mcap .ms b { font-size: 15px; } }
+
+  /* For now (BANANAS) the medals are bananas: the one 🍌, tinted gold, silver or bronze. */
+  .banana { display: inline-block; line-height: 1; font-style: normal; }
+  .banana.b1 { filter: saturate(1.5) drop-shadow(0 0 2px rgba(255,196,0,.75)); }
+  .banana.b2 { filter: grayscale(1) brightness(1.15) contrast(1.1); }
+  .banana.b3 { filter: sepia(1) saturate(5) hue-rotate(-40deg) brightness(.62) contrast(1.3); }
 
   /* ------------------------------------------------------------------ leaderboard */
   /* minmax(0, 1fr): a grid column is otherwise as wide as its longest name, and on a
@@ -1245,7 +1251,18 @@ function avatar(author, size) {
 function picture(url, alt) {
   return url ? h("img", {src: url, alt: alt || "", loading: "lazy"}) : h("div", {class: "noPic"}, "фото не сохранилось");
 }
-const medal = (place) => place === 1 ? "🥇" : place === 2 ? "🥈" : place === 3 ? "🥉" : "";
+// For now the medals are bananas -- golden, silver and bronze (.banana): false brings
+// the medal emoji back. Every medal on the site is drawn by medal() and named by MEDAL_NAMES.
+const BANANAS = true;
+const MEDAL_EMOJI = {1: "🥇", 2: "🥈", 3: "🥉"};
+const MEDAL_NAMES = BANANAS ? {1: "Золотой банан", 2: "Серебряный банан", 3: "Бронзовый банан"}
+  : {1: "Золото", 2: "Серебро", 3: "Бронза"};
+// An element, not text: a medal goes in as a child, never inside a template string.
+function medal(place) {
+  if (!MEDAL_EMOJI[place]) return "";
+  return BANANAS ? h("span", {class: `banana b${place}`, role: "img", "aria-label": MEDAL_NAMES[place]}, "🍌")
+    : MEDAL_EMOJI[place];
+}
 
 async function load(path) {
   const url = PREFIX + "/api" + path;
@@ -1282,7 +1299,7 @@ function workCard(work, sub, list, index) {
   return h("div", {class: "card" + (work.winner ? " win" : "")},
     h("div", {class: "pic", onclick: () => openLightbox(list, index)},
       picture(work.thumb, work.author.name),
-      h("span", {class: placeClass}, work.medal ? `${medal(work.medal)} ${work.place}` : `#${work.place}`),
+      h("span", {class: placeClass}, work.medal ? [medal(work.medal), ` ${work.place}`] : `#${work.place}`),
       h("span", {class: "votesBadge"}, votesLabel(work.votes)),
       talkBadge(list, index), reactBadge(work)),
     SHARE ? h("div", {class: "foot"}, h("div", {class: "txt"}, sub ? h("div", {class: "sub"}, sub) : null))
@@ -1315,19 +1332,17 @@ function scoringHint(rules) {
   if (!rules) return null;
   const [g, s, b] = rules.medal, [mg, ms, mb] = rules.monthly;
   return h("p", {class: "hint"},
-    `Очки: 🥇 ${g} · 🥈 ${s} · 🥉 ${b}, в «Работе месяца» — ${mg} · ${ms} · ${mb}; `
+    "Очки: ", medal(1), ` ${g} · `, medal(2), ` ${s} · `, medal(3), ` ${b}, в «Работе месяца» — ${mg} · ${ms} · ${mb}; `
     + `+${rules.participation} за каждый конкурс, в котором художник участвовал. `
     + "При равенстве очков выше тот, у кого больше золота, потом серебра, бронзы, голосов.");
 }
-
-const MEDAL_NAMES = {1: "Золото", 2: "Серебро", 3: "Бронза"};
 
 // An artist's points, line by line: each kind of medal, then taking part, then the total.
 function scoreBreakdown(score) {
   const line = (label, each, points) => h("div", {class: "line"},
     h("span", {}, label, each ? h("span", {class: "each"}, ` · по ${each}`) : null), h("b", {}, `+${points}`));
   return h("div", {class: "score"},
-    score.medals.map((m) => line(`${medal(m.medal)} ${MEDAL_NAMES[m.medal]}${m.monthly ? " месяца" : ""} × ${m.count}`, m.each, m.points)),
+    score.medals.map((m) => line([medal(m.medal), ` ${MEDAL_NAMES[m.medal]}${m.monthly ? " месяца" : ""} × ${m.count}`], m.each, m.points)),
     score.contests ? line(`🎨 Участие в ${plural(score.contests, "конкурсе", "конкурсах", "конкурсах")}`, null, score.participation) : null,
     h("div", {class: "line total"}, h("span", {}, "Итого"), h("b", {}, pointsLabel(score.points))));
 }
@@ -1342,9 +1357,9 @@ function artistRow(artist) {
       h("div", {class: "b"}, badgeLine(artist.badges) || (artist.username ? "@" + artist.username : worksLabel(artist.works)))),
     h("div", {class: "nums"},
       h("div", {class: "pts", title: `Очки: ${artist.points}`}, h("b", {}, artist.points), pointsLabel(artist.points).replace(/^\d+ /, "")),
-      medalCount("🥇", artist.gold, "золото"),
-      medalCount("🥈", artist.silver, "серебро"),
-      medalCount("🥉", artist.bronze, "бронза"),
+      medalCount(medal(1), artist.gold, MEDAL_NAMES[1].toLowerCase()),
+      medalCount(medal(2), artist.silver, MEDAL_NAMES[2].toLowerCase()),
+      medalCount(medal(3), artist.bronze, MEDAL_NAMES[3].toLowerCase()),
       h("div", {class: "opt"}, h("b", {}, artist.works), "работ")),
     artist.cover ? h("img", {class: "cov", src: artist.cover, alt: "", loading: "lazy"}) : null);
 }
@@ -1628,8 +1643,8 @@ function clientPortfolio(artist) {
     entries.length || artist.badges.length ? section(`Конкурсы ${BRAND}`, null, null,
       h("p", {class: "lead"}, "В конкурсах победителей выбирают голосованием участники сообщества."),
       entries.length ? h("div", {class: "tiles clientTiles"},
-        tile(`🥇 ${artist.gold}`, "первые места"), tile(`🥈 ${artist.silver}`, "вторые места"),
-        tile(`🥉 ${artist.bronze}`, "третьи места"), tile(String(artist.works), "работ на конкурсах")) : null,
+        tile([medal(1), ` ${artist.gold}`], "первые места"), tile([medal(2), ` ${artist.silver}`], "вторые места"),
+        tile([medal(3), ` ${artist.bronze}`], "третьи места"), tile(String(artist.works), "работ на конкурсах")) : null,
       artist.badges.length ? h("div", {style: "margin-top:14px"}, badgePills(artist.badges)) : null,
       entries.length ? entriesGrid : null) : null,
   ];
@@ -1671,7 +1686,8 @@ function sortChips(current, onChange, remember = true, labels = ["Последн
 }
 
 // One artist page for both doors to it: #/artist/<key> and «Мой профиль». `ownerTools`,
-// given only on the owner's own page, adds an edit block under each portfolio card.
+// given only on the owner's own page, is the edit block the photo viewer shows for each of
+// their portfolio works.
 function artistPage(artist, ownerTools) {
   const entries = artist.entries || [], painted = artist.painted || [];
   const rank = artist.rank ? `${artist.rank}-е место среди художников` : "Портфолио художника";
@@ -1680,7 +1696,7 @@ function artistPage(artist, ownerTools) {
   const entriesGrid = h("div", {class: "mosaic"});
   const draw = () => {
     const works = sort === "rating" ? [...painted].sort((a, b) => workScore(b) - workScore(a)) : painted;
-    paintedGrid.replaceChildren(...mosaic(works, {extra: ownerTools}));
+    paintedGrid.replaceChildren(...mosaic(works, {tools: ownerTools}));
     const contest = sort === "rating" ? [...entries].sort(byPlace) : entries;
     entriesGrid.replaceChildren(...mosaic(contest, {sub: (w) =>
       `${w.contest_badge} ${w.contest_title}${w.contest_week ? " · " + weekLabel(w.contest_week) : ""}`}));
@@ -1694,19 +1710,19 @@ function artistPage(artist, ownerTools) {
         artist.telegram ? h("a", {class: "u", href: artist.telegram, target: "_blank", rel: "noopener"}, "@" + artist.username)
           : artist.username ? h("div", {class: "u"}, "@" + artist.username) : null,
         h("div", {class: "muted", style: "margin-top:4px"}, ownerTools ? `${rank} · это вы` : rank))),
-    artist.curator_score ? h('p',{class:'chip'}, `🎨 ${artist.curator_score.rank} · ${artist.curator_score.score} / 10 · ${ratedWorks(artist.curator_score)}`) : null,
+    artist.curator_score ? h('p',{class:'chip'}, `🎨 ${artist.curator_score.rank} · ${artist.curator_score.score} · ${ratedWorks(artist.curator_score)}`) : null,
     painted.length + entries.length ? shareButton(artist) : null,
     painted.length + entries.length > 1 ? sortChips(sort, (value) => { sort = value; draw(); }) : null,
     painted.length || ownerTools ? section('Портфолио #япокрасил', '#/rated', 'Оценки работ',
       h('p',{class:'lead'},'Оценки и медали этого раздела не добавляют конкурсные очки.'),
-      ownerTools && painted.length ? h('p',{class:'hint'},'«Изменить» под работой: название и удаление меняют запись на сайте. Пост в Telegram и итоги конкурсов остаются.') : null,
+      ownerTools && painted.length ? h('p',{class:'hint'},'Откройте работу и нажмите «Изменить»: название и удаление меняют запись на сайте. Пост в Telegram и итоги конкурсов остаются.') : null,
       painted.length ? paintedGrid
         : emptyState('Портфолио пока пусто. Опубликуйте оригинальную работу с изображениями и тегом #япокрасил в чате. После фоновой синхронизации она появится здесь.')) : null,
     h("div", {class: "tiles"},
       h("div", {class: "tile"}, h("b", {}, artist.points), h("span", {}, pointsLabel(artist.points).replace(/^\d+ /, "") + " в рейтинге")),
-      h("div", {class: "tile"}, h("b", {}, `🥇 ${artist.gold}`), h("span", {}, "золото — 1 место")),
-      h("div", {class: "tile"}, h("b", {}, `🥈 ${artist.silver}`), h("span", {}, "серебро — 2 место")),
-      h("div", {class: "tile"}, h("b", {}, `🥉 ${artist.bronze}`), h("span", {}, "бронза — 3 место")),
+      h("div", {class: "tile"}, h("b", {}, medal(1), ` ${artist.gold}`), h("span", {}, `${MEDAL_NAMES[1].toLowerCase()} — 1 место`)),
+      h("div", {class: "tile"}, h("b", {}, medal(2), ` ${artist.silver}`), h("span", {}, `${MEDAL_NAMES[2].toLowerCase()} — 2 место`)),
+      h("div", {class: "tile"}, h("b", {}, medal(3), ` ${artist.bronze}`), h("span", {}, `${MEDAL_NAMES[3].toLowerCase()} — 3 место`)),
       h("div", {class: "tile"}, h("b", {}, artist.works), h("span", {}, "работ в конкурсах")),
       h("div", {class: "tile"}, h("b", {}, artist.votes), h("span", {}, "голосов всего"))),
     artist.score && artist.score.contests ? section("Как набраны очки", null, null, scoreBreakdown(artist.score)) : null,
@@ -1722,7 +1738,7 @@ function ratingLabel(work) {
   return h('div',{},
     h('div',{class:'ratingMain'},
       h('span',{class:'ratingMedal','aria-hidden':'true'},r.medal ? medal(r.medal) : '🎨'),
-      h('b',{},String(r.score)),h('span',{class:'ratingScale'},'/ 10')),
+      h('b',{},String(r.score))),
     h('div',{class:'ratingCount'},`${r.ratings} ${plural(r.ratings,'оценка','оценки','оценок').replace(/^\d+ /,'')}`));
 }
 
@@ -1739,21 +1755,22 @@ function paintedCard(work, list, index) {
 // An artist's works as a mosaic (.mosaic): two columns of whole works, each tile put in
 // the shorter column so the order still reads left to right, top down. A tile is the
 // uncropped preview at its own proportions -- the square cover only if the preview fails --
-// with its result over its lower edge (mosaicCaption). `extra(work)`, on the owner's page,
-// adds the edit block under the tile; `sub(work)` names a contest work's contest.
-function mosaic(works, {extra, sub} = {}) {
+// with its result over its lower edge (mosaicCaption). `tools(work)`, on the owner's page,
+// is the edit block the photo viewer shows for the work; `sub(work)` names a contest
+// work's contest.
+function mosaic(works, {tools, sub} = {}) {
   const columns = [h('div',{class:'mcol'}), h('div',{class:'mcol'})];
   const heights = [0, 0];
   works.forEach((work, index) => {
     const column = heights[0] <= heights[1] ? 0 : 1;
-    // In column widths: the photo, the gap, and the folded edit block when there is one.
-    heights[column] += (work.w && work.h ? work.h / work.w : 1) + 0.04 + (extra ? 0.25 : 0);
-    columns[column].append(mosaicTile(work, works, index, extra, sub));
+    // In column widths: the photo and the gap.
+    heights[column] += (work.w && work.h ? work.h / work.w : 1) + 0.04;
+    columns[column].append(mosaicTile(work, works, index, tools, sub));
   });
   return columns;
 }
 
-function mosaicTile(work, list, index, extra, sub) {
+function mosaicTile(work, list, index, tools, sub) {
   const src = work.preview || work.thumb;
   let img = null;
   if (src) {
@@ -1761,13 +1778,13 @@ function mosaicTile(work, list, index, extra, sub) {
     if (work.preview && work.thumb) img.addEventListener('error', () => { img.src = work.thumb; }, {once:true});
   }
   const pic = h('div',{class:'mpic',style:work.w && work.h ? `aspect-ratio:${work.w}/${work.h}` : null,
-      onclick:()=>openLightbox(list,index)},
-    img || picture(null), talkBadge(list,index), reactBadge(work), mosaicCaption(work, sub));
-  return h('figure',{class:'mtile'},pic,extra ? extra(work) : null);
+      onclick:()=>openLightbox(list,index,tools)},
+    img || picture(null), talkBadge(list,index,tools), reactBadge(work), mosaicCaption(work, sub));
+  return h('figure',{class:'mtile'},pic);
 }
 
 // What a tile says at its bottom edge. A portfolio work: its title, the contest medal its
-// post took (`win`), then «🥇 8.4 / 10 · 7 голосов» -- or «2 из 5 голосов» toward a score. A
+// post took (`win`), then «<medal> 8.4 · 7 голосов» -- or «2 из 5 голосов» toward a score. A
 // contest work: its contest, its medal and place, then its votes.
 function mosaicCaption(work, sub) {
   const line = (cls, ...text) => h('span',{class:cls},...text);
@@ -1775,15 +1792,15 @@ function mosaicCaption(work, sub) {
     const contest = sub ? sub(work) : '';
     return h('div',{class:'mcap'},
       contest ? line('mt',contest) : null,
-      work.medal ? line('mw',`${medal(work.medal)} ${work.place} место`) : null,
+      work.medal ? line('mw',medal(work.medal),` ${work.place} место`) : null,
       line('ms',work.medal ? '' : `${work.place} место · `,h('b',{},String(work.votes)),
         ' ' + votesLabel(work.votes).replace(/^\d+ /,'')));
   }
   const r = work.rating, win = work.win;
   return h('div',{class:'mcap'},
     work.title ? line('mt',work.title) : null,
-    win ? line('mw',`${medal(win.medal)} ${win.place} место · ${win.title}`) : null,
-    r ? line('ms',h('b',{},`${r.medal ? medal(r.medal) : '🎨'} ${r.score}`),' / 10 · ' + votesLabel(r.ratings))
+    win ? line('mw',medal(win.medal),` ${win.place} место · ${win.title}`) : null,
+    r ? line('ms',h('b',{},r.medal ? medal(r.medal) : '🎨',` ${r.score}`),' · ' + votesLabel(r.ratings))
       : line('ms',SHARE ? 'Пока без оценки' : work.historical ? 'Из архива · без оценки'
         : `${work.ratings} из 5 голосов`));
 }
@@ -1865,7 +1882,8 @@ async function screenProfile() {
   document.title = `Мой профиль · ${BRAND}`;
   const holder=h('div',{'aria-live':'polite'});
   let busy=false;
-  // The edit block under one of the owner's portfolio cards; folded until asked for.
+  // The edit block for one of the owner's portfolio works, in the photo viewer; folded
+  // until asked for.
   const ownerTools = data => work => {
     const input=h('input',{type:'text',value:work.title || '',maxlength:data.title_max_length,
       'aria-label':'Название работы',placeholder:'Без названия'});
@@ -1876,15 +1894,15 @@ async function screenProfile() {
       if (busy) return;
       if (action==='delete' && !window.confirm('Удалить работу с сайта? Пост в Telegram останется. Восстановить запись синхронизацией нельзя.')) return;
       busy=true; error.textContent='';
-      holder.querySelectorAll('button,input').forEach(el=>el.disabled=true);
+      [input,save,remove].forEach(el=>el.disabled=true);
       save.textContent=action==='rename' ? 'Сохранение…' : 'Сохранить';
       remove.textContent=action==='delete' ? 'Удаление…' : 'Удалить работу';
       try {
         const next=await curatorRequest('profile',{action,work_id:work.id,title:input.value});
-        responses.clear(); draw(next);
+        responses.clear(); draw(next); afterOwnerEdit(work,next,action);
       } catch(e) { error.textContent=e.message; }
       finally {
-        busy=false; holder.querySelectorAll('button,input').forEach(el=>el.disabled=false);
+        busy=false; [input,save,remove].forEach(el=>el.disabled=false);
         save.textContent='Сохранить';remove.textContent='Удалить работу';
       }
     }
@@ -1908,7 +1926,9 @@ async function screenProfile() {
 
 async function screenCurator(target) {
   document.title = `Оценить работы · ${BRAND}`;
-  const MEDALS = [[0,'🎨','Без медали'],[4,'🥉','Бронза'],[6,'🥈','Серебро'],[8,'🥇','Золото']];
+  // [level, medal place (0: none), name]; the icon is drawn each time -- an element goes in one place only.
+  const MEDALS = [[0,0,'Без медали'],[4,3,MEDAL_NAMES[3]],[6,2,MEDAL_NAMES[2]],[8,1,MEDAL_NAMES[1]]];
+  const medalIcon = (place) => place ? medal(place) : '🎨';
   const holder = h('div',{class:'reviewHolder','aria-live':'polite'});
   const pending = h('span',{class:'chip reviewPending',hidden:true});
   function clearTarget() {
@@ -1970,12 +1990,12 @@ async function screenCurator(target) {
     }
     const stayButton=h('button',{class:'confirmRating confirmStay',type:'button',disabled:true,onclick:()=>confirm(true)},'Подтвердить');
     const nextButton=h('button',{class:'confirmRating confirmNext',type:'button',disabled:true,onclick:()=>confirm(false)},'Подтвердить и дальше');
-    for (const [level,emoji,name] of MEDALS) {
+    for (const [level,place,name] of MEDALS) {
       const button=h('button',{type:'button','aria-pressed':'false','data-level':level,onclick:()=>{
         selected=level;
         choices.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
         stayButton.disabled=false; nextButton.disabled=false;
-      }},h('span',{class:'e','aria-hidden':'true'},emoji),h('span',{},name));
+      }},h('span',{class:'e','aria-hidden':'true'},medalIcon(place)),h('span',{},name));
       choices.append(button);
     }
     // The work's comments, right on the card -- no button to open them.
@@ -2002,7 +2022,7 @@ async function screenCurator(target) {
     const handle=work.author.username ? '@'+work.author.username : '';
     const medal=MEDALS.find(([level])=>level===data.level);
     const verdict=data.target_state==='self' ? 'Это ваша работа — её оценивать нельзя.'
-      : medal ? `✅ Оценка сохранена: ${medal[1]} ${medal[2]}` : '✅ Вы уже оценили эту работу.';
+      : medal ? ['✅ Оценка сохранена: ',medalIcon(medal[1]),` ${medal[2]}`] : '✅ Вы уже оценили эту работу.';
     card=h('article',{class:'ratingPanel reviewWork'},
         h('header',{class:'reviewIdentity'},
           h('a',{href:work.author.telegram || `#/artist/${work.author.key}`,
@@ -2138,11 +2158,14 @@ async function route() {
 const lb = document.getElementById("lb");
 const strip = document.getElementById("lbStrip");
 let lbList = [], lbIndex = 0, lbOpen = false, afterClose = null;
+// The owner's edit block for a portfolio work (screenProfile's ownerTools), when the viewer
+// was opened from their own profile; null everywhere else.
+let lbTools = null;
 
 function openContestWinner(contest) { openLightbox([contest.winner], 0); }
 
-function openLightbox(list, index) {
-  lbList = list; lbIndex = index;
+function openLightbox(list, index, tools = null) {
+  lbList = list; lbIndex = index; lbTools = tools;
   // Shown before the work is drawn: a scroll position set on the hidden strip was ignored,
   // the browser then restored the previous work's, and a work opened on whichever photo
   // the last one had been left at -- the middle or the end instead of the first.
@@ -2164,6 +2187,16 @@ function verticalSwipes(on) {
       on ? telegram.enableVerticalSwipes() : telegram.disableVerticalSwipes();
     }
   } catch (e) { /* an older client: nothing to switch */ }
+}
+
+// The viewer after the owner renamed or deleted the work it shows (screenProfile, which
+// has already redrawn the page beneath): a deleted work closes it, a renamed one shows the
+// new title.
+function afterOwnerEdit(work, next, action) {
+  if (!lbOpen || lbList[lbIndex] !== work) return;
+  if (action === "delete") { closeLightbox(false); return; }
+  const fresh = ((next.artist || {}).painted || []).find((w) => w.id === work.id);
+  if (fresh) { work.title = fresh.title; showWork(lbIndex); }
 }
 
 function closeLightbox(fromHistory) {
@@ -2192,8 +2225,9 @@ function showWork(index) {
   requestAnimationFrame(() => { if (lbList[lbIndex] === work && zoom.scale === 1) strip.scrollLeft = 0; });
   document.getElementById("lbCount").textContent =
     (lbList.length > 1 ? `Работа ${lbIndex + 1} из ${lbList.length}` : "") + (photos.length > 1 ? ` · ${photos.length} фото` : "");
-  const where = work.curator_work ? ratingLabel(work) : [work.contest_title, work.medal ? `${medal(work.medal)} ${work.place} место` : `${work.place} место`, votesLabel(work.votes)]
-    .filter(Boolean).join(" · ");
+  const where = work.curator_work ? ratingLabel(work) : [work.contest_title,
+    work.medal ? [medal(work.medal), ` ${work.place} место`] : `${work.place} место`, votesLabel(work.votes)]
+    .filter(Boolean).flatMap((part, i) => i ? [" · ", part] : [part]);
   const reacts = work.comment_key ? reactionRow(work) : null;
   document.getElementById("lbInfo").replaceChildren(...[
     reacts,
@@ -2208,6 +2242,7 @@ function showWork(index) {
         h("div", {class: "sub"}, where),
         work.title ? h("div", {class: "n"}, work.title) : null,
         work.text ? h("div", {class: "cap"}, work.text) : null)),
+    lbTools && work.curator_work ? lbTools(work) : null,
     work.comment_key ? inlineTalk(work) : null].filter(Boolean));
   const actions = document.getElementById("lbActions");
   actions.replaceChildren(...[work.post_url ? h("a", {class: "go", href: work.post_url, target: "_blank", rel: "noopener"}, "Пост ↗") : null].filter(Boolean));
@@ -2447,11 +2482,11 @@ window.addEventListener("hashchange", () => { if (lbOpen) closeLightbox(true); c
 const sheet = document.getElementById("lbSheet");
 let sheetVersion = 0, sending = false;
 
-function talkBadge(list, index) {
+function talkBadge(list, index, tools = null) {
   const work = list[index];
   if (!work || !work.comment_key || !work.comments) return null;
   return h("button", {class: "talk", type: "button", "aria-label": `Комментарии: ${work.comments}`, onclick: (e) => {
-    e.stopPropagation(); openLightbox(list, index); openComments(work);
+    e.stopPropagation(); openLightbox(list, index, tools); openComments(work);
   }}, `💬 ${work.comments}`);
 }
 

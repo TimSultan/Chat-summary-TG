@@ -334,7 +334,7 @@ class LeaderboardLayoutTests(unittest.TestCase):
         self.assertIn("grid-template-columns: minmax(0, 1fr)", narrow)
 
     def test_every_row_shows_all_three_medals(self):
-        for medal in ('medalCount("🥇", artist.gold', 'medalCount("🥈", artist.silver', 'medalCount("🥉", artist.bronze'):
+        for medal in ('medalCount(medal(1), artist.gold', 'medalCount(medal(2), artist.silver', 'medalCount(medal(3), artist.bronze'):
             self.assertIn(medal, hall_web.PAGE_HTML)
 
     def test_every_row_shows_its_points_and_the_boards_explain_them(self):
@@ -474,6 +474,8 @@ const BRAND='Test',BOT='bot',document={},window={confirm:()=>true},responses=new
 const data=title=>({title_max_length:60,artist:{name:'Author',painted:[{id:'100',title}],entries:[]}});
 let calls=[],results=[data('')];
 const curatorRequest=async(path,body)=>{calls.push([path,body]);return await results.shift();};
+// The photo viewer, which shows these tools, follows each change (afterOwnerEdit).
+const edits=[],afterOwnerEdit=(work,next,action)=>edits.push([work.id,action,next.artist.painted[0].title]);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 '''+'\nasync function screenProfile() {'+source+r'''
 (async()=>{
@@ -494,6 +496,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
   resolve(data('<b>Title</b>'));await flush();
   assert.equal(calls.length,2); // GET + one POST, with no refresh request
   assert.equal(pages.length,2); // redrawn from the POST's own answer
+  assert.deepEqual(edits,[['100','rename','<b>Title</b>']]);  // and the viewer told
   assert(!holder.children.includes('null'));
   assert(root.querySelectorAll('button,input').every(x=>!x.disabled));
   results=[Promise.resolve().then(()=>{throw Error('Save failed');})];
@@ -529,6 +532,7 @@ class Element {
 }
 const h=(tag,attrs,...children)=>new Element(tag,attrs,children);
 const avatar=()=>null,dayLabel=()=>'',curatorRules=()=>null,emptyState=text=>h('p',{},text),initData=()=>'signed',telegramOnly=()=>null,drawComments=()=>{},commentForm=()=>h('form',{}),reactionRow=()=>h('div',{class:'lbReacts'}),requestAnimationFrame=fn=>fn();
+const MEDAL_NAMES={1:'Золотой банан',2:'Серебряный банан',3:'Бронзовый банан'},medal=p=>['','🥇','🥈','🥉'][p]||'';
 const document={},BRAND='test',responses=new Map(),location={pathname:'/hall',search:''};
 let current='',visited=[],replaced='',calls=[],results=[];
 const history={state:null,replaceState:(s,t,url)=>replaced=url};
@@ -572,7 +576,7 @@ const work=id=>({id,author:{name:'Artist',key:'100'},photos:['photo.jpg'],posted
   await byClass(bar,'confirmStay').onclick();
   assert.deepEqual(calls,[['queue',{work_id:'next',level:6,stay:true}]]);
   bar=root.querySelectorAll('section').find(x=>x.class==='reviewRating');
-  assert(JSON.stringify(bar.children).includes('Оценка сохранена: 🥈 Серебро'));
+  assert(JSON.stringify(bar.children).includes('"✅ Оценка сохранена: ","🥈"," Серебряный банан"'));
   assert.equal(bar.querySelectorAll('form').length,1);
   assert(root.querySelectorAll('div').some(x=>x.class==='lbReacts'));
   const onward=bar.querySelectorAll('button').find(x=>x.children.includes('Следующая работа →'));
@@ -827,7 +831,7 @@ class MosaicLayoutScriptTests(unittest.TestCase):
         node = shutil.which('node')
         if node is None:
             self.skipTest('node is not available')
-        source = hall_web.PAGE_HTML.split('function mosaic(works, {extra, sub} = {}) {', 1)[1].split('\nfunction curatorRules() {', 1)[0]
+        source = hall_web.PAGE_HTML.split('function mosaic(works, {tools, sub} = {}) {', 1)[1].split('\nfunction curatorRules() {', 1)[0]
         script = r'''
 const assert=require('node:assert/strict');
 class Element {
@@ -837,12 +841,12 @@ class Element {
 }
 const h=(tag,attrs,...children)=>new Element(tag,attrs,children.filter(x=>x!==null&&x!==undefined&&x!==false));
 const picture=()=>h('div',{class:'noPic'});
-const talkBadge=()=>null, reactBadge=()=>null, openLightbox=()=>{};
+const talkBadge=()=>null, reactBadge=()=>null, opened=[], openLightbox=(...a)=>opened.push(a);
 const medal=p=>p===1?'🥇':p===2?'🥈':p===3?'🥉':'';
 const plural=(n,a,b,c)=>{const m=n%10,t=n%100;return `${n} ${m===1&&t!==11?a:m>=2&&m<=4&&(t<12||t>14)?b:c}`;};
 const votesLabel=n=>plural(n,'голос','голоса','голосов');
 let SHARE='';
-''' + '\nfunction mosaic(works, {extra, sub} = {}) {' + source + r'''
+''' + '\nfunction mosaic(works, {tools, sub} = {}) {' + source + r'''
 const work=(id,w,h,extra)=>Object.assign({id,curator_work:true,ratings:2,author:{name:'A'},thumb:`t_${id}`,preview:`w_${id}`,w,h},extra);
 const text=el=>el.children.map(c=>c instanceof Element?text(c):String(c)).join('');
 const caption=tile=>tile.children[0].children.find(c=>c.attrs.class==='mcap').children.map(c=>[c.attrs.class,text(c)]);
@@ -859,7 +863,7 @@ assert.equal(pic.attrs.style,'aspect-ratio:100/300');
 // At the bottom edge: the title, the contest medal its post took, the score and the votes.
 const rated=mosaic([work('r',4,5,{title:'Дракон',rating:{score:8.4,medal:1,ratings:7},
   win:{medal:1,place:1,title:'Конкурс недели'}})])[0].children[0];
-assert.deepEqual(caption(rated),[['mt','Дракон'],['mw','🥇 1 место · Конкурс недели'],['ms','🥇 8.4 / 10 · 7 голосов']]);
+assert.deepEqual(caption(rated),[['mt','Дракон'],['mw','🥇 1 место · Конкурс недели'],['ms','🥇 8.4 · 7 голосов']]);
 assert.deepEqual(caption(mosaic([work('u',1,1)])[0].children[0]),[['ms','2 из 5 голосов']]);
 // A contest work: its contest, its medal and place, its votes; off the podium, just the place.
 const sub=w=>`🏆 ${w.contest_title}`;
@@ -870,11 +874,68 @@ assert.deepEqual(caption(fourth),[['mt','🏆 Итоги'],['ms','4 место �
 const img=rated.children[0].children[0];
 img.listeners.error();
 assert.equal(img.src,'t_r');
-// The owner's edit block goes under the tile.
-const owned=mosaic([work('o',1,1)],{extra:w=>h('details',{class:'ownerEdit'})})[0].children[0];
-assert.equal(owned.children[1].tag,'details');
+// The owner's edit block is not under the tile: the photo viewer gets it, opened from the tile.
+const tools=w=>h('details',{class:'ownerEdit'});
+const owned=mosaic([work('o',1,1)],{tools})[0].children[0];
+assert.equal(owned.children.length,1);
+owned.children[0].attrs.onclick();
+assert.equal(opened.at(-1)[2],tools);
+mosaic([work('p',1,1)])[0].children[0].children[0].attrs.onclick();
+assert.equal(opened.at(-1)[2],undefined);
 // No proportions known: no fixed shape, and still the tile.
 assert.equal(mosaic([work('x')])[0].children[0].children[0].attrs.style,null);
+'''
+        result = subprocess.run([node, '-e', script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_medals_are_golden_silver_and_bronze_bananas_for_now(self):
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('node is not available')
+        page = hall_web.PAGE_HTML
+        start = page.index('const BANANAS = true;')
+        end = page.index('\n}\n', page.index('function medal(place) {')) + 3
+        script = r'''
+const assert=require('node:assert/strict');
+const h=(tag,attrs,...children)=>({tag,attrs,children});
+''' + page[start:end] + r'''
+assert.deepEqual([1,2,3].map(p=>[medal(p).attrs.class,medal(p).children.join(''),medal(p).attrs['aria-label']]),[
+  ['banana b1','🍌','Золотой банан'],['banana b2','🍌','Серебряный банан'],['banana b3','🍌','Бронзовый банан']]);
+assert.equal(medal(4),'');
+assert.equal(medal(null),'');
+'''
+        result = subprocess.run([node, '-e', script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Every medal goes through medal(): none is written out, and none sits in a string.
+        body = page[page.index('<script'):]
+        for emoji in ('🥇', '🥈', '🥉'):
+            self.assertEqual(body.count(emoji), 1, emoji)          # MEDAL_EMOJI alone
+        self.assertNotIn('${medal(', page)
+        self.assertNotIn('/ 10', body)
+
+    def test_the_owner_edits_a_work_from_the_photo_viewer(self):
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('node is not available')
+        page = hall_web.PAGE_HTML
+        show = page[page.index('function showWork(index) {'):page.index('\n// Whether the reader is one of')]
+        self.assertIn('lbTools && work.curator_work ? lbTools(work) : null', show)
+        after = page[page.index('function afterOwnerEdit('):page.index('\nfunction closeLightbox(')]
+        script = r'''
+const assert=require('node:assert/strict');
+let lbOpen=true,lbIndex=0,shown=[],closed=[];
+const work={id:'7',title:'Старое'},other={id:'8',title:'Другое'};
+let lbList=[work];
+const showWork=i=>shown.push([i,lbList[i].title]),closeLightbox=f=>{closed.push(f);lbOpen=false;};
+''' + after + r'''
+afterOwnerEdit(work,{artist:{painted:[{id:'7',title:'Новое'}]}},'rename');
+assert.deepEqual(shown,[[0,'Новое']]);
+afterOwnerEdit(other,{artist:{painted:[]}},'delete');     // not the work on screen: nothing
+assert.deepEqual(closed,[]);
+afterOwnerEdit(work,{artist:{painted:[]}},'delete');
+assert.deepEqual(closed,[false]);
+afterOwnerEdit(work,{artist:{painted:[]}},'delete');      // already closed: nothing more
+assert.deepEqual(closed,[false]);
 '''
         result = subprocess.run([node, '-e', script], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)

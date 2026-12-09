@@ -1349,7 +1349,10 @@ lands on it; in a plain browser, where nobody is signed in, `/hall` lands on «�
   keeps its shape before it loads. Each tile's bottom edge says its title, the contest medal its
   post took (`win`, matched by message id), and «🥇 8.4 / 10 · 7 голосов» (or «2 из 5 голосов»).
   The contest works are the same mosaic: contest, medal and place, votes. The client page
-  (`/p/<token>`) draws both the same way. Then avatar, @tag (a link to Telegram), points / 🥇 gold / 🥈 silver / 🥉 bronze /
+  (`/p/<token>`) draws both the same way. On «Мой профиль» a tile carries no edit block: the
+  photo viewer shows «✏️ Изменить» for the owner's portfolio work it opens. For now every
+  medal on the site is a golden, silver or bronze banana (`BANANAS` in the page; `false`
+  brings 🥇🥈🥉 back), and a work's score is shown without «/ 10». Then avatar, @tag (a link to Telegram), points / 🥇 gold / 🥈 silver / 🥉 bronze /
   works / votes, how the points add up, the badges (each weekly win is the same 🏆 with a count; each thematic contest is
   its own badge — the one the administrator gave it when collecting, 🏅 if none), and every
   work they entered.
