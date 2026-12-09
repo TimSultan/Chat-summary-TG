@@ -1346,7 +1346,10 @@ lands on it; in a plain browser, where nobody is signed in, `/hall` lands on «�
   mosaic of whole works — no frame, no crop — each tile in the shorter column. Its picture is
   an uncropped preview (`w_<photo>`, at most 800 px wide, made on its first request, at most
   two at a time); the artist payloads alone carry it with the photo's `w`/`h`, so every tile
-  keeps its shape before it loads. The client page (`/p/<token>`) draws the same mosaic. Then avatar, @tag (a link to Telegram), points / 🥇 gold / 🥈 silver / 🥉 bronze /
+  keeps its shape before it loads. Each tile's bottom edge says its title, the contest medal its
+  post took (`win`, matched by message id), and «🥇 8.4 / 10 · 7 голосов» (or «2 из 5 голосов»).
+  The contest works are the same mosaic: contest, medal and place, votes. The client page
+  (`/p/<token>`) draws both the same way. Then avatar, @tag (a link to Telegram), points / 🥇 gold / 🥈 silver / 🥉 bronze /
   works / votes, how the points add up, the badges (each weekly win is the same 🏆 with a count; each thematic contest is
   its own badge — the one the administrator gave it when collecting, 🏅 if none), and every
   work they entered.

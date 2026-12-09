@@ -500,8 +500,11 @@ def gallery(entry, base='/hall', link=None, month=None, author=None, sort='new')
         votes = _votes(db, condition, parameters)
         keys = ['p' + str(r['id']) for r in rows]
         talk, react = comment_counts(db, keys), reaction_summary(db, keys)
+        # A portfolio also names each work's post, so the artist page can tell which of
+        # them took a contest medal (hall_web._for_mosaic, which then drops it).
         works = [dict(_payload(r, votes.get(r['id'], []), base, link, full=True, titles=titles),
-                      comments=talk.get('p' + str(r['id']), 0), reactions=react.get('p' + str(r['id']), []))
+                      comments=talk.get('p' + str(r['id']), 0), reactions=react.get('p' + str(r['id']), []),
+                      **({'message_id': r['message_id']} if author is not None else {}))
                  for r in rows]
     if sort == 'rating':
         # Stable: among equal scores the newest stays first.

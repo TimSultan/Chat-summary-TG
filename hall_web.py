@@ -258,19 +258,37 @@ def _portfolio_artist(author: dict, painted: list, is_curator: bool) -> dict:
                 entries=[], painted=painted, curator_score=curator.artist_score(painted))
 
 
-def _with_previews(entry: str, base: str, works: list[dict]) -> list[dict]:
-    """Portfolio works for the artist page's mosaic: each with `preview`, its first photo
-    whole and uncropped (made on its first request, see hall_of_fame.preview_file), and that
-    photo's `w` and `h`, so the page places every tile and keeps its space before it loads.
-    Only on the artist pages: the other galleries draw square covers and get neither."""
-    directory = hall_of_fame.media_dir(entry, "curator")
+def _contest_wins(artist: hall_of_fame.Artist) -> dict[int, dict]:
+    """{post's message id: the best medal it took}, over the artist's contest works -- for
+    the portfolio work that is the same post. Only a medal (1-3) counts as a win."""
+    wins: dict[int, dict] = {}
+    for contest, work in artist.entries:
+        medal = contest.medal_for(work)
+        if not medal or not work.message_id:
+            continue
+        if work.message_id not in wins or medal < wins[work.message_id]["medal"]:
+            wins[work.message_id] = {"medal": medal, "place": work.place, "title": contest.label(),
+                                     "weekly": contest.is_weekly}
+    return wins
+
+
+def _for_mosaic(entry: str, base: str, works: list[dict], wins: dict | None = None) -> list[dict]:
+    """Works for the artist page's mosaic -- the portfolio's and the contest ones: each with
+    `preview`, its first photo whole and uncropped (made on its first request, see
+    hall_of_fame.preview_file), and that photo's `w` and `h`, so the page places every tile
+    and keeps its space before it loads. A portfolio work that is a post which took a contest
+    medal gets `win` (_contest_wins). Only on the artist pages: the other galleries draw
+    square covers and get none of it."""
     for work in works:
+        message_id = work.pop("message_id", None)
+        if wins and message_id in wins:
+            work["win"] = dict(wins[message_id])
         photos = work.get("photos") or []
         if not photos:
             continue
-        name = photos[0].rsplit("/", 1)[-1]
-        work["preview"] = f"{base}/media/curator/{hall_of_fame.PREVIEW_PREFIX}{name}"
-        size = hall_of_fame.photo_size(directory / name)
+        contest_id, name = photos[0].rsplit("/", 2)[-2:]
+        work["preview"] = f"{base}/media/{contest_id}/{hall_of_fame.PREVIEW_PREFIX}{name}"
+        size = hall_of_fame.photo_size(hall_of_fame.media_dir(entry, contest_id) / name)
         if size:
             work["w"], work["h"] = size
     return works
@@ -284,21 +302,21 @@ def artist_payload(hall: hall_of_fame.Hall, base: str, key: str, link_base: str 
         if not portfolio['works']:
             return None
         newest = portfolio['works'][0]['author']
-        painted = _with_previews(entry, base, portfolio['works'])
+        painted = _for_mosaic(entry, base, portfolio['works'])
         return {'artist': _portfolio_artist(newest, painted, curator.is_curator(entry, int(key), hall))}
     rank = hall.artists.index(artist) + 1
     entry = artist.entries[0][0].entry
     payload = _artist_summary(base, artist, rank, stats.curator_ids(entry, hall))
     payload["score"] = _score(artist.score())
-    payload["entries"] = _with_comment_counts(entry, [
+    payload["entries"] = _for_mosaic(entry, base, _with_comment_counts(entry, [
         dict(_work_full(base, contest, work, link_base),
              contest_title=contest.label(), contest_week=contest.week(),
              contest_weekly=contest.is_weekly, contest_badge=contest.winner_badge(),
              contest_works=len(contest.works))
         for contest, work in artist.entries
-    ])
+    ]))
     painted = curator.gallery(entry, base, link_base, author=artist.author_id)['works'] if artist.author_id is not None else []
-    payload['painted'] = _with_previews(entry, base, painted)
+    payload['painted'] = _for_mosaic(entry, base, painted, _contest_wins(artist))
     payload['curator_score'] = curator.artist_score(painted)
     return {"artist": payload}
 
@@ -328,6 +346,7 @@ def inbox_payload(hall: hall_of_fame.Hall, base: str, user_id, link_base: str | 
                        contest_week=contest.week(), contest_badge=contest.winner_badge())
         works[payload["comment_key"]] = payload
     for work in curator.gallery(entry, base, link_base, author=int(user_id))["works"]:
+        work.pop("message_id", None)
         works[work["comment_key"]] = work
     count, comments = work_comments.received(entry, user_id, works, base)
     under = {comment["work"] for comment in comments}
@@ -369,6 +388,9 @@ def share_payload(hall: hall_of_fame.Hall, base: str, key: str, entry: str) -> d
             work["text"] = _without_hashtags(work["text"])
         if work.get("contest_weekly") or work.get("contest_title") == voting.WEEKLY_CONTEST_TITLE:
             work["contest_title"] = CLIENT_WEEKLY_TITLE
+        win = work.get("win")
+        if win and (win.get("weekly") or win.get("title") == voting.WEEKLY_CONTEST_TITLE):
+            win["title"] = CLIENT_WEEKLY_TITLE
     return data
 
 
@@ -813,12 +835,16 @@ PAGE_HTML = r"""<!doctype html>
   .mpic .noPic { aspect-ratio: 1; display: flex; align-items: center; justify-content: center;
                  color: var(--muted); font-size: 12px; text-align: center; padding: 10px; }
   .mpic .reacts { top: 8px; bottom: auto; }
-  .mcap { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: flex-end; gap: 8px;
-          padding: 30px 10px 8px; background: linear-gradient(transparent, rgba(0,0,0,.66)); color: #fff;
-          pointer-events: none; }
-  .mcap .mt { min-width: 0; flex: 1; font-size: 13px; font-weight: 600; line-height: 1.3;
-              overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-shadow: 0 1px 2px rgba(0,0,0,.5); }
-  .mcap .ms { margin-left: auto; font-size: 14px; font-weight: 800; white-space: nowrap; text-shadow: 0 1px 2px rgba(0,0,0,.5); }
+  /* The tile's bottom edge: title, a contest medal, then the score and the votes. */
+  .mcap { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; gap: 1px;
+          padding: 22px 10px 8px; background: linear-gradient(transparent, rgba(0,0,0,.72)); color: #fff;
+          pointer-events: none; text-shadow: 0 1px 2px rgba(0,0,0,.55); }
+  .mcap > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.3; }
+  .mcap .mt { font-size: 13px; font-weight: 700; }
+  .mcap .mw { font-size: 12px; font-weight: 700; color: #ffd66b; }
+  .mcap .ms { font-size: 12px; font-weight: 600; color: rgba(255,255,255,.88); }
+  .mcap .ms b { font-size: 14px; font-weight: 800; color: #fff; }
+  @media (max-width: 360px) { .mcap { padding: 18px 8px 6px; } .mcap .ms b { font-size: 13px; } }
   .mtile .ownerEdit { margin-top: 6px; }
 
   /* ------------------------------------------------------------------ leaderboard */
@@ -1572,13 +1598,13 @@ function clientPortfolio(artist) {
   const entries = artist.entries || [], painted = artist.painted || [];
   let sort = "rating";
   const paintedGrid = h("div", {class: "mosaic"});
-  const entriesGrid = h("div", {class: "grid", style: "margin-top:14px"});
+  const entriesGrid = h("div", {class: "mosaic"});
   const draw = () => {
     const works = sort === "rating" ? [...painted].sort((a, b) => workScore(b) - workScore(a)) : painted;
     paintedGrid.replaceChildren(...mosaic(works));
     const contest = sort === "rating" ? [...entries].sort(byPlace) : entries;
-    entriesGrid.replaceChildren(...contest.map((w, i) =>
-      workCard(w, `${w.contest_title}${w.contest_week ? " · " + weekLabel(w.contest_week) : ""}`, contest, i)));
+    entriesGrid.replaceChildren(...mosaic(contest, {sub: (w) =>
+      `${w.contest_title}${w.contest_week ? " · " + weekLabel(w.contest_week) : ""}`}));
   };
   draw();
   const score = artist.curator_score;
@@ -1651,13 +1677,13 @@ function artistPage(artist, ownerTools) {
   const rank = artist.rank ? `${artist.rank}-е место среди художников` : "Портфолио художника";
   let sort = profileSort();
   const paintedGrid = h("div", {class: "mosaic"});
-  const entriesGrid = h("div", {class: "grid"});
+  const entriesGrid = h("div", {class: "mosaic"});
   const draw = () => {
     const works = sort === "rating" ? [...painted].sort((a, b) => workScore(b) - workScore(a)) : painted;
-    paintedGrid.replaceChildren(...mosaic(works, ownerTools));
+    paintedGrid.replaceChildren(...mosaic(works, {extra: ownerTools}));
     const contest = sort === "rating" ? [...entries].sort(byPlace) : entries;
-    entriesGrid.replaceChildren(...contest.map((w, i) =>
-      workCard(w, `${w.contest_badge} ${w.contest_title}${w.contest_week ? " · " + weekLabel(w.contest_week) : ""}`, contest, i)));
+    entriesGrid.replaceChildren(...mosaic(contest, {sub: (w) =>
+      `${w.contest_badge} ${w.contest_title}${w.contest_week ? " · " + weekLabel(w.contest_week) : ""}`}));
   };
   draw();
   return [
@@ -1710,38 +1736,56 @@ function paintedCard(work, list, index) {
           h('div',{class:'txt'},h('div',{class:'n'},work.author.name),h('div',{class:'sub'},dayLabel(work.posted_at)))));
 }
 
-// An artist's portfolio as a mosaic (.mosaic): two columns of whole works, each tile put
-// in the shorter column so the order still reads left to right, top down. A tile is the
+// An artist's works as a mosaic (.mosaic): two columns of whole works, each tile put in
+// the shorter column so the order still reads left to right, top down. A tile is the
 // uncropped preview at its own proportions -- the square cover only if the preview fails --
-// with the title and score over its lower edge. `extra(work)`, on the owner's page, adds
-// the edit block under the tile.
-function mosaic(works, extra) {
+// with its result over its lower edge (mosaicCaption). `extra(work)`, on the owner's page,
+// adds the edit block under the tile; `sub(work)` names a contest work's contest.
+function mosaic(works, {extra, sub} = {}) {
   const columns = [h('div',{class:'mcol'}), h('div',{class:'mcol'})];
   const heights = [0, 0];
   works.forEach((work, index) => {
     const column = heights[0] <= heights[1] ? 0 : 1;
     // In column widths: the photo, the gap, and the folded edit block when there is one.
     heights[column] += (work.w && work.h ? work.h / work.w : 1) + 0.04 + (extra ? 0.25 : 0);
-    columns[column].append(mosaicTile(work, works, index, extra));
+    columns[column].append(mosaicTile(work, works, index, extra, sub));
   });
   return columns;
 }
 
-function mosaicTile(work, list, index, extra) {
+function mosaicTile(work, list, index, extra, sub) {
   const src = work.preview || work.thumb;
   let img = null;
   if (src) {
     img = h('img',{src,alt:work.title || work.author.name,loading:'lazy',decoding:'async'});
     if (work.preview && work.thumb) img.addEventListener('error', () => { img.src = work.thumb; }, {once:true});
   }
-  const r = work.rating;
   const pic = h('div',{class:'mpic',style:work.w && work.h ? `aspect-ratio:${work.w}/${work.h}` : null,
       onclick:()=>openLightbox(list,index)},
-    img || picture(null), talkBadge(list,index), reactBadge(work),
-    work.title || r ? h('div',{class:'mcap'},
-      work.title ? h('span',{class:'mt'},work.title) : null,
-      r ? h('span',{class:'ms'},`${r.medal ? medal(r.medal) : '🎨'} ${r.score}`) : null) : null);
+    img || picture(null), talkBadge(list,index), reactBadge(work), mosaicCaption(work, sub));
   return h('figure',{class:'mtile'},pic,extra ? extra(work) : null);
+}
+
+// What a tile says at its bottom edge. A portfolio work: its title, the contest medal its
+// post took (`win`), then «🥇 8.4 / 10 · 7 голосов» -- or «2 из 5 голосов» toward a score. A
+// contest work: its contest, its medal and place, then its votes.
+function mosaicCaption(work, sub) {
+  const line = (cls, ...text) => h('span',{class:cls},...text);
+  if (!work.curator_work) {
+    const contest = sub ? sub(work) : '';
+    return h('div',{class:'mcap'},
+      contest ? line('mt',contest) : null,
+      work.medal ? line('mw',`${medal(work.medal)} ${work.place} место`) : null,
+      line('ms',work.medal ? '' : `${work.place} место · `,h('b',{},String(work.votes)),
+        ' ' + votesLabel(work.votes).replace(/^\d+ /,'')));
+  }
+  const r = work.rating, win = work.win;
+  return h('div',{class:'mcap'},
+    work.title ? line('mt',work.title) : null,
+    win ? line('mw',`${medal(win.medal)} ${win.place} место · ${win.title}`) : null,
+    r ? line('ms',h('b',{},`${r.medal ? medal(r.medal) : '🎨'} ${r.score}`),' / 10 · ' + votesLabel(r.ratings))
+      : line('ms',SHARE ? 'Пока без оценки' : work.historical ? 'Из архива · без оценки'
+        : `${work.ratings} из 5 голосов`));
 }
 
 function curatorRules() {

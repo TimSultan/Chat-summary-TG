@@ -722,6 +722,23 @@ class PortfolioMosaicTests(AsyncTestCase):
                              text="#япокрасил", posted_at=f"2026-11-0{int(work_id) - 99}T12:00:00+00:00",
                              message_id=int(work_id), images=[(f"c_{work_id}.jpg", image)])
         self.media = hall_of_fame.media_dir(CHAT, "curator")
+        # Portfolio work 100's own post won a weekly contest; 101's took no medal.
+        contest = hall_of_fame.Contest(
+            contest_id="2026-W45", entry=CHAT, hashtag=voting.CONTEST_HASHTAG, closed_at="2026-11-08T18:00:00+00:00",
+            voters=9, works=[
+                hall_of_fame.Work(entry_id="100", place=1, votes=6, author_id=100, author_name="Аня",
+                                  author_username="anya", message_id=100, photos=["e_100.jpg"]),
+                hall_of_fame.Work(entry_id="300", place=2, votes=3, author_id=3, author_name="Вера",
+                                  message_id=300, photos=["e_300.jpg"]),
+                hall_of_fame.Work(entry_id="101", place=4, votes=0, author_id=100, author_name="Аня",
+                                  author_username="anya", message_id=101, photos=["e_101.jpg"]),
+            ])
+        hall_of_fame.save_contest(contest)
+        contest_media = hall_of_fame.media_dir(CHAT, "2026-W45")
+        contest_media.mkdir(parents=True, exist_ok=True)
+        for name in ("e_100.jpg", "e_300.jpg", "e_101.jpg"):
+            (contest_media / name).write_bytes(_image(600, 400))
+        hall_of_fame._cache.clear()
         app = vote_web.create_app(
             SimpleNamespace(telegram_bot_token="x"), CHAT, lambda user: False, log=lambda *_: None,
             attach=lambda a: hall_web.attach(a, CHAT, log=lambda *_: None),
@@ -736,9 +753,32 @@ class PortfolioMosaicTests(AsyncTestCase):
         hall_of_fame._cache.clear()
         self._temporary.cleanup()
 
+    def _artist(self):
+        return hall_web.artist_payload(hall_of_fame.snapshot(CHAT), P, "100", None, entry=CHAT)["artist"]
+
     def _painted(self):
-        artist = hall_web.artist_payload(hall_of_fame.snapshot(CHAT), P, "100", None, entry=CHAT)["artist"]
-        return {w["id"]: w for w in artist["painted"]}
+        return {w["id"]: w for w in self._artist()["painted"]}
+
+    def test_a_portfolio_work_whose_post_took_a_medal_says_so(self):
+        painted = self._painted()
+        self.assertEqual(painted["100"]["win"], {"medal": 1, "place": 1, "weekly": True,
+                                                 "title": hall_of_fame.snapshot(CHAT).contests[0].label()})
+        self.assertNotIn("win", painted["101"])          # fourth place is no win
+        self.assertFalse([w for w in painted.values() if "message_id" in w])
+        # The client's page calls the weekly contest what a stranger would.
+        share = hall_web.share_payload(hall_of_fame.snapshot(CHAT), P, "100", CHAT)["artist"]
+        won = next(w for w in share["painted"] if w["id"] == "100")
+        self.assertEqual(won["win"]["title"], hall_web.CLIENT_WEEKLY_TITLE)
+
+    def test_contest_works_get_their_uncropped_preview_too(self):
+        entries = {w["id"]: w for w in self._artist()["entries"]}
+        self.assertEqual(entries["100"]["preview"], f"{P}/media/2026-W45/w_e_100.jpg")
+        self.assertEqual((entries["100"]["w"], entries["100"]["h"]), (600, 400))
+        self.assertEqual((entries["100"]["place"], entries["100"]["votes"], entries["100"]["medal"]), (1, 6, 1))
+
+    def test_the_comments_inbox_carries_no_post_ids(self):
+        works = hall_web.inbox_payload(hall_of_fame.snapshot(CHAT), P, 100, None, CHAT)["works"]
+        self.assertFalse([w for w in works.values() if "message_id" in w])
 
     def test_each_portfolio_work_carries_its_uncropped_preview_and_proportions(self):
         painted = self._painted()
@@ -787,7 +827,7 @@ class MosaicLayoutScriptTests(unittest.TestCase):
         node = shutil.which('node')
         if node is None:
             self.skipTest('node is not available')
-        source = hall_web.PAGE_HTML.split('function mosaic(works, extra) {', 1)[1].split('\nfunction curatorRules() {', 1)[0]
+        source = hall_web.PAGE_HTML.split('function mosaic(works, {extra, sub} = {}) {', 1)[1].split('\nfunction curatorRules() {', 1)[0]
         script = r'''
 const assert=require('node:assert/strict');
 class Element {
@@ -799,8 +839,13 @@ const h=(tag,attrs,...children)=>new Element(tag,attrs,children.filter(x=>x!==nu
 const picture=()=>h('div',{class:'noPic'});
 const talkBadge=()=>null, reactBadge=()=>null, openLightbox=()=>{};
 const medal=p=>p===1?'🥇':p===2?'🥈':p===3?'🥉':'';
-''' + '\nfunction mosaic(works, extra) {' + source + r'''
-const work=(id,w,h,extra)=>Object.assign({id,author:{name:'A'},thumb:`t_${id}`,preview:`w_${id}`,w,h},extra);
+const plural=(n,a,b,c)=>{const m=n%10,t=n%100;return `${n} ${m===1&&t!==11?a:m>=2&&m<=4&&(t<12||t>14)?b:c}`;};
+const votesLabel=n=>plural(n,'голос','голоса','голосов');
+let SHARE='';
+''' + '\nfunction mosaic(works, {extra, sub} = {}) {' + source + r'''
+const work=(id,w,h,extra)=>Object.assign({id,curator_work:true,ratings:2,author:{name:'A'},thumb:`t_${id}`,preview:`w_${id}`,w,h},extra);
+const text=el=>el.children.map(c=>c instanceof Element?text(c):String(c)).join('');
+const caption=tile=>tile.children[0].children.find(c=>c.attrs.class==='mcap').children.map(c=>[c.attrs.class,text(c)]);
 const works=[work('tall',100,300),work('a',100,100),work('b',100,100),work('c',100,100),work('d',100,100)];
 const [left,right]=mosaic(works);
 assert.equal(left.attrs.class,'mcol');
@@ -811,15 +856,22 @@ const pic=left.children[0].children[0];
 assert.equal(left.children[0].tag,'figure');
 assert.equal(pic.attrs.class,'mpic');
 assert.equal(pic.attrs.style,'aspect-ratio:100/300');
-// The score and title over the lower edge; the cover if the preview cannot load.
-const rated=mosaic([work('r',4,5,{title:'Дракон',rating:{score:8.4,medal:1}})])[0].children[0];
-const cap=rated.children[0].children.find(c=>c.attrs.class==='mcap');
-assert.deepEqual(cap.children.map(c=>c.children.join('')),['Дракон','🥇 8.4']);
+// At the bottom edge: the title, the contest medal its post took, the score and the votes.
+const rated=mosaic([work('r',4,5,{title:'Дракон',rating:{score:8.4,medal:1,ratings:7},
+  win:{medal:1,place:1,title:'Конкурс недели'}})])[0].children[0];
+assert.deepEqual(caption(rated),[['mt','Дракон'],['mw','🥇 1 место · Конкурс недели'],['ms','🥇 8.4 / 10 · 7 голосов']]);
+assert.deepEqual(caption(mosaic([work('u',1,1)])[0].children[0]),[['ms','2 из 5 голосов']]);
+// A contest work: its contest, its medal and place, its votes; off the podium, just the place.
+const sub=w=>`🏆 ${w.contest_title}`;
+const gold=mosaic([work('g',1,1,{curator_work:false,place:1,medal:1,votes:12,contest_title:'Итоги'})],{sub})[0].children[0];
+assert.deepEqual(caption(gold),[['mt','🏆 Итоги'],['mw','🥇 1 место'],['ms','12 голосов']]);
+const fourth=mosaic([work('f',1,1,{curator_work:false,place:4,medal:null,votes:1,contest_title:'Итоги'})],{sub})[0].children[0];
+assert.deepEqual(caption(fourth),[['mt','🏆 Итоги'],['ms','4 место · 1 голос']]);
 const img=rated.children[0].children[0];
 img.listeners.error();
 assert.equal(img.src,'t_r');
 // The owner's edit block goes under the tile.
-const owned=mosaic([work('o',1,1)],w=>h('details',{class:'ownerEdit'}))[0].children[0];
+const owned=mosaic([work('o',1,1)],{extra:w=>h('details',{class:'ownerEdit'})})[0].children[0];
 assert.equal(owned.children[1].tag,'details');
 // No proportions known: no fixed shape, and still the tile.
 assert.equal(mosaic([work('x')])[0].children[0].children[0].attrs.style,null);
@@ -831,9 +883,11 @@ assert.equal(mosaic([work('x')])[0].children[0].children[0].attrs.style,null);
         for start, end in (('function artistPage(artist, ownerTools) {', '\nfunction ratingLabel('),
                            ('function clientPortfolio(artist) {', '\nasync function screenShare(')):
             body = hall_web.PAGE_HTML.split(start, 1)[1].split(end, 1)[0]
-            self.assertIn('h("div", {class: "mosaic"})', body)
+            self.assertEqual(body.count('h("div", {class: "mosaic"})'), 2)   # the portfolio and the contests
             self.assertIn('mosaic(works', body)
+            self.assertIn('mosaic(contest', body)
             self.assertNotIn('paintedCard(', body)
+            self.assertNotIn('workCard(', body)
 
 
 if __name__ == "__main__":
