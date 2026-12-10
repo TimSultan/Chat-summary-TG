@@ -245,6 +245,26 @@ Anybody else typing `/banuser` in a group (in reply, or with a name) gets a fake
 joke — one of `BAN_JOKES` at random, bans nobody, at most one per person per chat a minute.
 The bot needs the **ban users** admin right in that chat.
 
+### The bot talks back (`banter.py`)
+
+In a chat named in `LISTENER_ALLOWED_CHATS`, a message that @mentions the bot or says
+«бот» as a word (бота, боту, ботом, ботяра…; never «работа», «робот» or «ботинок») gets
+one short passive-aggressive reply under it. The bot reads the chat's last 20 messages
+first (`banter.CONTEXT_MESSAGE_COUNT`, straight from Telegram through the userbot), so
+the reply is about what is actually being said.
+
+- **One answer back:** the first Telegram Reply to that line gets one more line, the
+  bot's last word. A second reply, or a reply to the last word, gets nothing.
+- **Then quiet:** an exchange starts a 3-hour cooldown for that chat
+  (`banter.COOLDOWN_SECONDS`); mentions during it are ignored. When the reply could not
+  be written (OpenAI or Telegram failed), the next mention may try again after a minute.
+- Commands, forwards, other bots and posts sent via a bot never count.
+- It needs the bot's privacy mode off, like everything else that reads ordinary group
+  messages. The cooldown lives in memory, so a restart starts every chat afresh.
+- It runs as a background task: writing the reply never holds up other commands. If the
+  userbot cannot read the history within 15 seconds, the reply is written from the
+  message alone.
+
 ### Turning the game off (`GAME_ENABLED`)
 
 The pet game and the chat share one process, so the game's code sits in the chat's memory

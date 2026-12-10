@@ -441,6 +441,48 @@ async def fetch_range_messages_cached(
     return chat_title, all_messages
 
 
+async def fetch_last_messages(client: TelegramClient, chat_ref, tz, limit: int) -> list[ChatMessage]:
+    """The chat's last `limit` messages from people, oldest first, whatever day they were
+    sent on -- unlike the cached readers above, which work in calendar days and would give
+    a reply asked for at 08:00 nothing but the two messages sent since midnight.
+
+    Reads straight from Telegram and touches no cache: it is one small request, and what
+    it is for (bot.banter, answering whoever just spoke) needs the last minute too, which
+    a cache refreshed every half hour would not have. Reads twice `limit` so the bots,
+    service messages and empty posts it skips still leave `limit` to give back."""
+    entity = chat_ref if not isinstance(chat_ref, str) else await resolve_chat(client, chat_ref)
+    messages: list[ChatMessage] = []
+    try:
+        async for msg in client.iter_messages(entity, limit=limit * 2):
+            if msg.action is not None:
+                continue  # service message (join/leave/pin/etc.)
+            sender = await msg.get_sender()
+            if getattr(sender, "bot", False):
+                continue  # see fetch_range_messages
+            text = (msg.text or "").replace("\n", " ").strip()
+            body = " ".join(p for p in (describe_media(msg), text) if p)
+            if not body:
+                continue
+            messages.append(
+                ChatMessage(
+                    message_id=msg.id,
+                    dt_local=msg.date.astimezone(tz),
+                    sender_name=sender_display_name(sender),
+                    sender_username=getattr(sender, "username", None),
+                    sender_id=getattr(sender, "id", None),
+                    text=body,
+                    is_reply=bool(msg.is_reply),
+                    is_forward=is_forwarded(msg),
+                )
+            )
+            if len(messages) >= limit:
+                break
+    except RPCError as e:
+        raise ChatSummaryError(f"Telegram rejected reading the last messages: {e}") from e
+    messages.reverse()  # chronological order
+    return messages
+
+
 def sender_matches(message: ChatMessage, user_filter: str) -> bool:
     """Case-insensitive match of a `--user`/target filter against a message's
     sender, by exact @username or substring of their display name."""

@@ -30,6 +30,10 @@ could not be parsed, say -- still sweep themselves and the request after ten sec
 Telegram forbids a bot from writing first, somebody who has never opened the DM has
 nowhere to receive an answer, and is told to open it instead of being answered.
 
+A group message in a tracked chat that @mentions the bot or says "бот" gets one short
+passive-aggressive reply, one Reply to that gets one more, then the chat is left alone for
+a few hours -- see banter.py and maybe_banter.
+
 Always uses the v2 pipeline (intent_v2 + responder_v2) regardless of
 SUMMARY_PIPELINE_VERSION, which only governs the older Telethon-listener code path kept
 for rollback/comparison -- see intent_v2.py's module docstring.
@@ -78,6 +82,7 @@ import aiohttp
 from telethon import utils as tl_utils
 
 import admin_menu
+import banter
 import broadcast
 import bot_users
 import cabinet
@@ -392,6 +397,7 @@ from main import period_label, resolve_tz
 from responder_v2 import answer_request
 import tree
 from telegram_fetch import (
+    fetch_last_messages,
     fetch_range_messages_cached,
     format_transcript_lines,
     resolve_chat,
@@ -11035,6 +11041,118 @@ def _message_content(message: dict | None) -> str:
     return ""
 
 
+# ------------------------------------------------------------- banter (banter.py)
+#
+# Somebody @mentions the bot or says "бот": it reads the last few messages and answers
+# with one short passive-aggressive line. One Reply to that line gets one more answer,
+# then the chat is left alone for banter.COOLDOWN_SECONDS. Updates are handled one at a
+# time, so the reading and the OpenAI call run as a background task: a slow model must
+# not hold up everybody else's commands.
+
+_BANTER = banter.BanterState()
+# Reading the history goes through the Telethon session, which can wait indefinitely on a
+# connection that is not coming back (see _handle_one_update). Without it the reply is
+# still written, from the message alone.
+BANTER_HISTORY_TIMEOUT_SECONDS = 15
+
+
+def _banter_spawn(coroutine, background_tasks: set) -> None:
+    task = asyncio.create_task(coroutine)
+    background_tasks.add(task)
+    task.add_done_callback(background_tasks.discard)
+
+
+def maybe_banter(
+    api: TelegramBotAPI,
+    telethon_client,
+    cfg,
+    tz,
+    message: dict,
+    entry: str,
+    bot_username: str | None,
+    bot_user_id: int,
+    background_tasks: set,
+    log=print,
+) -> bool:
+    """Starts a banter reply to this group message if it earns one; True if it did.
+
+    Decided here, synchronously, before anything is awaited: the claim on the chat is what
+    keeps two quick mentions from both being answered."""
+    sender = message.get("from") or {}
+    if sender.get("is_bot") or message.get("via_bot") or message.get("forward_origin"):
+        return False
+    text = message.get("text") or message.get("caption") or ""
+    if text.lstrip().startswith("/"):
+        return False  # a command, even one nothing above recognised
+    chat_id = message["chat"]["id"]
+    replied = message.get("reply_to_message") or {}
+    bot_message = None
+    if (
+        (replied.get("from") or {}).get("id") == bot_user_id
+        and _message_content(message)
+        and _BANTER.claim_followup(chat_id, replied.get("message_id"))
+    ):
+        bot_message = _message_content(replied)
+    elif not banter.addresses_bot(text, bot_username) or not _BANTER.claim_opening(chat_id):
+        return False
+    _banter_spawn(
+        _send_banter(api, telethon_client, cfg, tz, message, entry, bot_message, log=log),
+        background_tasks,
+    )
+    return True
+
+
+async def _send_banter(
+    api: TelegramBotAPI,
+    telethon_client,
+    cfg,
+    tz,
+    message: dict,
+    entry: str,
+    bot_message: str | None,
+    log=print,
+) -> None:
+    """Writes and sends one banter reply: the opening one, or with `bot_message` the one
+    answer to a Reply to it."""
+    chat = message["chat"]
+    chat_id = chat["id"]
+    lines: list[str] = []
+    if telethon_client is not None:
+        try:
+            recent = await asyncio.wait_for(
+                fetch_last_messages(telethon_client, entry, tz, banter.CONTEXT_MESSAGE_COUNT),
+                timeout=BANTER_HISTORY_TIMEOUT_SECONDS,
+            )
+            lines = format_transcript_lines(recent, include_date=False)
+        except Exception:
+            log(f"[bot_listener] banter is answering without history:\n{traceback.format_exc()}")
+    try:
+        reply_text = await asyncio.to_thread(
+            banter.generate_reply,
+            cfg.openai_api_key,
+            cfg.openai_model,
+            lines,
+            _display_name(message.get("from")),
+            _message_content(message),
+            bot_message,
+        )
+        sent = await api.send_message(
+            chat_id, reply_text, reply_to_message_id=message["message_id"], parse_mode=None,
+        )
+    except Exception:
+        log(f"[bot_listener] banter reply failed:\n{traceback.format_exc()}")
+        if bot_message is None:
+            _BANTER.failed(chat_id)
+        return
+    if bot_message is None:
+        if sent and "message_id" in sent:
+            _BANTER.opened(chat_id, sent["message_id"])
+    log(
+        f"[bot_listener] banter {'follow-up' if bot_message is not None else 'reply'} in "
+        f"'{chat.get('title', chat_id)}': {reply_text!r}"
+    )
+
+
 # ------------------------------------------------------------- the pet game (/arena)
 #
 # The third game in this bot, and the first one that spends coins on something permanent.
@@ -16052,9 +16170,16 @@ async def _dispatch_update(
     has_summary = is_summary_command(message_text)
 
     if not has_summary:
-        # Nothing above wanted this message. In a DM that means the person typed
-        # something the bot has no specific answer for, so show them what it CAN do
-        # rather than saying nothing at all. Groups fall through silently as before.
+        # Nothing above wanted this message. In a tracked group it may still be somebody
+        # talking to the bot (banter.py). In a DM that means the person typed something
+        # the bot has no specific answer for, so show them what it CAN do rather than
+        # saying nothing at all. Other groups fall through silently as before.
+        if matched_entry is not None and chat.get("type") != "private":
+            maybe_banter(
+                api, telethon_client, cfg, tz, message, matched_entry, bot_username,
+                bot_user_id, background_tasks, log=log,
+            )
+            return
         await maybe_send_menu(
             api, telethon_client, tz, message, home_chat_ref,
             cabinet_flows, badge_flows, menu_last_sent,
