@@ -847,7 +847,7 @@ PAGE_HTML = r"""<!doctype html>
   .mcap .ms b .banana { font-size: 1.15em; }
   @media (max-width: 360px) { .mcap { padding: 18px 8px 6px; } .mcap .ms b { font-size: 15px; } }
 
-  /* For now (BANANAS) the medals are bananas: the one 🍌, tinted gold, silver or bronze. */
+  /* With BANANAS on, the medals are bananas: the one 🍌, tinted gold, silver or bronze. */
   .banana { display: inline-block; line-height: 1; font-style: normal; }
   .banana.b1 { filter: saturate(1.5) drop-shadow(0 0 2px rgba(255,196,0,.75)); }
   .banana.b2 { filter: grayscale(1) brightness(1.15) contrast(1.1); }
@@ -1251,9 +1251,9 @@ function avatar(author, size) {
 function picture(url, alt) {
   return url ? h("img", {src: url, alt: alt || "", loading: "lazy"}) : h("div", {class: "noPic"}, "фото не сохранилось");
 }
-// For now the medals are bananas -- golden, silver and bronze (.banana): false brings
-// the medal emoji back. Every medal on the site is drawn by medal() and named by MEDAL_NAMES.
-const BANANAS = true;
+// The medals were bananas for a while -- golden, silver and bronze (.banana): true brings
+// them back. Every medal on the site is drawn by medal() and named by MEDAL_NAMES.
+const BANANAS = false;
 const MEDAL_EMOJI = {1: "🥇", 2: "🥈", 3: "🥉"};
 const MEDAL_NAMES = BANANAS ? {1: "Золотой банан", 2: "Серебряный банан", 3: "Бронзовый банан"}
   : {1: "Золото", 2: "Серебро", 3: "Бронза"};

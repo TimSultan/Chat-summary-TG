@@ -241,7 +241,7 @@ class Element {
 const h=(tag,attrs,...children)=>new Element(tag,attrs||{},children);
 const store={};const localStorage={getItem:k=>k in store?store[k]:null,setItem:(k,v)=>{store[k]=v;}};
 const RATED_SORT='hall_rated_sort';
-const MEDAL_NAMES={1:'Золотой банан',2:'Серебряный банан',3:'Бронзовый банан'},medal=p=>['','🥇','🥈','🥉'][p]||'';
+const MEDAL_NAMES={1:'Золото',2:'Серебро',3:'Бронза'},medal=p=>['','🥇','🥈','🥉'][p]||'';
 const avatar=()=>null,section=(t,a,b,...body)=>h('section',{title:t},body),emptyState=t=>h('p',{},t),scoreBreakdown=()=>null,
   badgePills=()=>null,weekLabel=()=>'',pointsLabel=n=>n+' очков',plural=(n,a,b,c)=>n+' '+c;
 // The mosaic's own layout is MosaicLayoutScriptTests' (test_hall_web); here, its order.

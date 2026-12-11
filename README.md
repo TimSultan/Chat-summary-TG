@@ -249,18 +249,25 @@ The bot needs the **ban users** admin right in that chat.
 
 In a chat named in `LISTENER_ALLOWED_CHATS`, a message that @mentions the bot or says
 «бот» as a word (бота, боту, ботом, ботяра…; never «работа», «робот» or «ботинок») gets
-one short passive-aggressive reply under it. The bot reads the chat's last 20 messages
-first (`banter.CONTEXT_MESSAGE_COUNT`, straight from Telegram through the userbot), so
-the reply is about what is actually being said.
+one short, rude, passive-aggressive reply under it. Swearing is allowed; emoji are not
+(the prompt forbids them and the code strips any that slip through). Hits on looks,
+health, money, nationality, religion or orientation stay off-limits.
 
-- **One answer back:** the first Telegram Reply to that line gets one more line, the
-  bot's last word. A second reply, or a reply to the last word, gets nothing.
-- **Then quiet:** an exchange starts a 3-hour cooldown for that chat
+- **Not at once:** the reply waits for a random 2–5 more messages in the chat
+  (`banter.WAIT_MESSAGES`; any message from a person counts, commands too, bots do not).
+  A chat that goes quiet gets it anyway after 10 minutes (`banter.MAX_WAIT_SECONDS`).
+  Only then does the bot read the last 20 messages (`banter.CONTEXT_MESSAGE_COUNT`,
+  straight from Telegram through the userbot), so the reply is about what is being said.
+- **One answer back:** the first Telegram Reply to that line gets one more line, after
+  the same kind of wait: the bot's last word. A second reply, or a reply to the last word,
+  gets nothing.
+- **Then quiet:** an exchange starts a cooldown for that chat of a random 2 to 5 hours
   (`banter.COOLDOWN_SECONDS`); mentions during it are ignored. When the reply could not
   be written (OpenAI or Telegram failed), the next mention may try again after a minute.
-- Commands, forwards, other bots and posts sent via a bot never count.
+- Forwards, other bots and posts sent via a bot never trigger it, and neither do commands.
 - It needs the bot's privacy mode off, like everything else that reads ordinary group
-  messages. The cooldown lives in memory, so a restart starts every chat afresh.
+  messages. The cooldown and the waiting reply live in memory, so a restart starts every
+  chat afresh.
 - It runs as a background task: writing the reply never holds up other commands. If the
   userbot cannot read the history within 15 seconds, the reply is written from the
   message alone.
@@ -1370,9 +1377,9 @@ lands on it; in a plain browser, where nobody is signed in, `/hall` lands on «�
   post took (`win`, matched by message id), and «🥇 8.4 / 10 · 7 голосов» (or «2 из 5 голосов»).
   The contest works are the same mosaic: contest, medal and place, votes. The client page
   (`/p/<token>`) draws both the same way. On «Мой профиль» a tile carries no edit block: the
-  photo viewer shows «✏️ Изменить» for the owner's portfolio work it opens. For now every
-  medal on the site is a golden, silver or bronze banana (`BANANAS` in the page; `false`
-  brings 🥇🥈🥉 back), and a work's score is shown without «/ 10». Then avatar, @tag (a link to Telegram), points / 🥇 gold / 🥈 silver / 🥉 bronze /
+  photo viewer shows «✏️ Изменить» for the owner's portfolio work it opens. The medals are
+  🥇🥈🥉 again (`BANANAS` in the page, now `false`; `true` makes every medal on the site a
+  golden, silver or bronze banana), and a work's score is shown without «/ 10». Then avatar, @tag (a link to Telegram), points / 🥇 gold / 🥈 silver / 🥉 bronze /
   works / votes, how the points add up, the badges (each weekly win is the same 🏆 with a count; each thematic contest is
   its own badge — the one the administrator gave it when collecting, 🏅 if none), and every
   work they entered.

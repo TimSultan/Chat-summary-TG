@@ -31,8 +31,8 @@ Telegram forbids a bot from writing first, somebody who has never opened the DM 
 nowhere to receive an answer, and is told to open it instead of being answered.
 
 A group message in a tracked chat that @mentions the bot or says "бот" gets one short
-passive-aggressive reply, one Reply to that gets one more, then the chat is left alone for
-a few hours -- see banter.py and maybe_banter.
+passive-aggressive reply a few messages later, one Reply to that gets one more, then the
+chat is left alone for a few hours -- see banter.py and maybe_banter.
 
 Always uses the v2 pipeline (intent_v2 + responder_v2) regardless of
 SUMMARY_PIPELINE_VERSION, which only governs the older Telethon-listener code path kept
@@ -11043,11 +11043,11 @@ def _message_content(message: dict | None) -> str:
 
 # ------------------------------------------------------------- banter (banter.py)
 #
-# Somebody @mentions the bot or says "бот": it reads the last few messages and answers
-# with one short passive-aggressive line. One Reply to that line gets one more answer,
-# then the chat is left alone for banter.COOLDOWN_SECONDS. Updates are handled one at a
-# time, so the reading and the OpenAI call run as a background task: a slow model must
-# not hold up everybody else's commands.
+# Somebody @mentions the bot or says "бот": a few messages later it reads the last few
+# messages and answers with one short passive-aggressive line. One Reply to that line gets
+# one more answer, then the chat is left alone for a random banter.COOLDOWN_SECONDS.
+# Updates are handled one at a time, so the reading and the OpenAI call run as a
+# background task: a slow model must not hold up everybody else's commands.
 
 _BANTER = banter.BanterState()
 # Reading the history goes through the Telethon session, which can wait indefinitely on a
@@ -11056,10 +11056,30 @@ _BANTER = banter.BanterState()
 BANTER_HISTORY_TIMEOUT_SECONDS = 15
 
 
-def _banter_spawn(coroutine, background_tasks: set) -> None:
-    task = asyncio.create_task(coroutine)
+def _banter_spawn(coroutine, background_tasks: set, name: str | None = None):
+    task = asyncio.create_task(coroutine, name=name)
     background_tasks.add(task)
     task.add_done_callback(background_tasks.discard)
+    return task
+
+
+def banter_message_seen(chat_id: int, background_tasks: set) -> None:
+    """Counts one message from a person in a tracked chat, and sends the banter reply held
+    for that chat once enough have gone by. Called for every such message, commands
+    included, before anything else looks at it -- so the message that asked for the reply
+    is never counted towards its own wait."""
+    job = _BANTER.message_seen(chat_id)
+    if job is not None:
+        job["timer"].cancel()
+        _banter_spawn(job["run"](), background_tasks)
+
+
+async def _banter_deadline(chat_id: int, job: dict, background_tasks: set) -> None:
+    """Sends a held reply anyway once banter.MAX_WAIT_SECONDS pass without its messages:
+    a background timer, never on the path of any update."""
+    await asyncio.sleep(banter.MAX_WAIT_SECONDS)
+    if _BANTER.take(chat_id, job):
+        _banter_spawn(job["run"](), background_tasks)
 
 
 def maybe_banter(
@@ -11074,7 +11094,7 @@ def maybe_banter(
     background_tasks: set,
     log=print,
 ) -> bool:
-    """Starts a banter reply to this group message if it earns one; True if it did.
+    """Holds a banter reply to this group message if it earns one; True if it did.
 
     Decided here, synchronously, before anything is awaited: the claim on the chat is what
     keeps two quick mentions from both being answered."""
@@ -11095,9 +11115,14 @@ def maybe_banter(
         bot_message = _message_content(replied)
     elif not banter.addresses_bot(text, bot_username) or not _BANTER.claim_opening(chat_id):
         return False
-    _banter_spawn(
-        _send_banter(api, telethon_client, cfg, tz, message, entry, bot_message, log=log),
-        background_tasks,
+    # Held, not sent: it goes out after a few more messages (banter_message_seen) or
+    # when the chat stays quiet too long (_banter_deadline), whichever comes first.
+    job = {"run": lambda: _send_banter(
+        api, telethon_client, cfg, tz, message, entry, bot_message, log=log,
+    )}
+    _BANTER.wait(chat_id, job)
+    job["timer"] = _banter_spawn(
+        _banter_deadline(chat_id, job, background_tasks), background_tasks, name="banter-deadline",
     )
     return True
 
@@ -15367,6 +15392,8 @@ async def _dispatch_update(
     matched_entry = _match_allowed_chat(chat, cfg.listener_allowed_chats)
     if matched_entry is not None:
         known_chat_ids[matched_entry] = chat["id"]
+        if not (message.get("from") or {}).get("is_bot"):
+            banter_message_seen(chat["id"], background_tasks)
         # ViaCleaner's second pair of eyes. listener.py's Telethon session sees every
         # via-message and is the primary observer; this one only sees them while the bot's
         # privacy mode is off, but it keeps the chat clean during the times that session is

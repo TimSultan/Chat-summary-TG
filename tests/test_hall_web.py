@@ -532,7 +532,7 @@ class Element {
 }
 const h=(tag,attrs,...children)=>new Element(tag,attrs,children);
 const avatar=()=>null,dayLabel=()=>'',curatorRules=()=>null,emptyState=text=>h('p',{},text),initData=()=>'signed',telegramOnly=()=>null,drawComments=()=>{},commentForm=()=>h('form',{}),reactionRow=()=>h('div',{class:'lbReacts'}),requestAnimationFrame=fn=>fn();
-const MEDAL_NAMES={1:'Золотой банан',2:'Серебряный банан',3:'Бронзовый банан'},medal=p=>['','🥇','🥈','🥉'][p]||'';
+const MEDAL_NAMES={1:'Золото',2:'Серебро',3:'Бронза'},medal=p=>['','🥇','🥈','🥉'][p]||'';
 const document={},BRAND='test',responses=new Map(),location={pathname:'/hall',search:''};
 let current='',visited=[],replaced='',calls=[],results=[];
 const history={state:null,replaceState:(s,t,url)=>replaced=url};
@@ -576,7 +576,7 @@ const work=id=>({id,author:{name:'Artist',key:'100'},photos:['photo.jpg'],posted
   await byClass(bar,'confirmStay').onclick();
   assert.deepEqual(calls,[['queue',{work_id:'next',level:6,stay:true}]]);
   bar=root.querySelectorAll('section').find(x=>x.class==='reviewRating');
-  assert(JSON.stringify(bar.children).includes('"✅ Оценка сохранена: ","🥈"," Серебряный банан"'));
+  assert(JSON.stringify(bar.children).includes('"✅ Оценка сохранена: ","🥈"," Серебро"'));
   assert.equal(bar.querySelectorAll('form').length,1);
   assert(root.querySelectorAll('div').some(x=>x.class==='lbReacts'));
   const onward=bar.querySelectorAll('button').find(x=>x.children.includes('Следующая работа →'));
@@ -888,23 +888,31 @@ assert.equal(mosaic([work('x')])[0].children[0].children[0].attrs.style,null);
         result = subprocess.run([node, '-e', script], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_medals_are_golden_silver_and_bronze_bananas_for_now(self):
+    def test_medals_are_medals_again_and_bananas_are_one_switch_away(self):
         node = shutil.which('node')
         if node is None:
             self.skipTest('node is not available')
         page = hall_web.PAGE_HTML
-        start = page.index('const BANANAS = true;')
+        start = page.index('const BANANAS = false;')
         end = page.index('\n}\n', page.index('function medal(place) {')) + 3
-        script = r'''
+        prelude = r'''
 const assert=require('node:assert/strict');
 const h=(tag,attrs,...children)=>({tag,attrs,children});
-''' + page[start:end] + r'''
-assert.deepEqual([1,2,3].map(p=>[medal(p).attrs.class,medal(p).children.join(''),medal(p).attrs['aria-label']]),[
-  ['banana b1','🍌','Золотой банан'],['banana b2','🍌','Серебряный банан'],['banana b3','🍌','Бронзовый банан']]);
+'''
+        script = prelude + page[start:end] + r'''
+assert.deepEqual([1,2,3].map(medal),['🥇','🥈','🥉']);
+assert.deepEqual(MEDAL_NAMES,{1:'Золото',2:'Серебро',3:'Бронза'});
 assert.equal(medal(4),'');
 assert.equal(medal(null),'');
 '''
         result = subprocess.run([node, '-e', script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The bananas are still there behind the switch.
+        bananas = prelude + page[start:end].replace('const BANANAS = false;', 'const BANANAS = true;') + r'''
+assert.deepEqual([1,2,3].map(p=>[medal(p).attrs.class,medal(p).children.join(''),medal(p).attrs['aria-label']]),[
+  ['banana b1','🍌','Золотой банан'],['banana b2','🍌','Серебряный банан'],['banana b3','🍌','Бронзовый банан']]);
+'''
+        result = subprocess.run([node, '-e', bananas], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         # Every medal goes through medal(): none is written out, and none sits in a string.
         body = page[page.index('<script'):]
