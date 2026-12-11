@@ -3905,8 +3905,9 @@ async def _tripo_deliver(
     """Send a finished task's model to the DM, with Tripo's render above it.
 
     Tripo's links expire minutes after a task ends, so the model is fetched at once, and a
-    failed fetch asks the task for a fresh link once. A GLB over Telegram's 50 MB upload
-    limit is zipped; one that is still too big goes out as a link.
+    failed fetch asks the task for a fresh link once. The GLB is then turned into an STL
+    (or, too big for that, an OBJ) and zipped if Telegram's 50 MB upload limit needs it, all
+    in one worker thread (tripo.file_to_send); a model too big even so goes out as a link.
     """
     files = result.get("files") or []
     model = tripo.model_file(files)
@@ -3934,18 +3935,18 @@ async def _tripo_deliver(
 
         path = folder / tripo.model_name(task_id, faces, model.get("Type") or "glb")
         try:
-            size = await client.download(model["Url"], path)
+            await client.download(model["Url"], path)
         except tripo.TripoWebError:
             fresh = tripo.model_file((await client.status(task_id)).get("files") or [])
             if fresh is None:
                 raise
             model = fresh
-            size = await client.download(model["Url"], path)
-        if size > tripo.TELEGRAM_UPLOAD_LIMIT:
-            path = await asyncio.to_thread(tripo.zip_model, path)
-            size = await asyncio.to_thread(lambda: path.stat().st_size)
-        if size <= tripo.TELEGRAM_UPLOAD_LIMIT:
-            await api.send_document_file(chat_id, path, caption=caption)
+            await client.download(model["Url"], path)
+        sendable, note = await asyncio.to_thread(tripo.file_to_send, path, log)
+        if sendable is not None:
+            await api.send_document_file(
+                chat_id, sendable, caption=f"{caption}\n{note}" if note else caption,
+            )
             return
     await _tripo_send_link(api, chat_id, task_id, model, caption)
 

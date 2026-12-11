@@ -30,8 +30,10 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import bot_listener
+import mesh_export
 import tripo
 from tests.async_case import AsyncTestCase
+from tests.glb_fixture import make_glb, noisy_grid, read_stl
 
 DM = 555
 OWNER = {"id": 42, "username": "sultan_kembayev", "first_name": "Султан"}
@@ -146,7 +148,7 @@ class FakeWeb:
         self.bodies = []
         self.submit_errors = []
         self.status_replies = []
-        self.model = b"glTF" + bytes(4000)
+        self.model = make_glb()
         self.expire_once = set()
         self.file_hits = []
         app = web.Application(client_max_size=10 * 1024 * 1024)
@@ -679,11 +681,15 @@ class TripoBotTests(AsyncTestCase):
         # ...and asks the web app not to keep a copy: the model is sent on, never stored.
         self.assertTrue(all(b["store"] is False for b in statuses))
 
+        # Tripo's GLB went out as an STL, standing up and 100 mm along its longest side.
         self.assertEqual(len(self.api.documents), 1)
         document = self.api.documents[0]
-        self.assertEqual(document["data"], self.web.model)
-        self.assertEqual(document["name"], f"tripo_2M_{TASK_ID[:8]}.glb")
+        self.assertEqual(document["name"], f"tripo_2M_{TASK_ID[:8]}.stl")
+        triangles = read_stl(document["data"])
+        self.assertEqual(len(triangles), 12)
+        self.assertAlmostEqual(max(p[2] for t in triangles for p in t[1:]), 100.0, places=3)
         self.assertIn("2M", document["caption"])
+        self.assertIn("STL · 100 мм по длинной стороне", document["caption"])
         self.assertEqual(len(self.api.photos), 1)  # Tripo's render, above the model
 
         self.assertFalse(flow["running"])
@@ -762,8 +768,8 @@ class TripoBotTests(AsyncTestCase):
         self.assertEqual(self.web.file_hits.count("model.glb"), 2)
         self.assertEqual(len(self.api.documents), 1)
 
-    async def test_a_model_over_telegrams_limit_is_zipped(self):
-        self.web.model = b"glTF" + bytes(200_000)  # zeros: deflates to almost nothing
+    async def test_a_model_it_cannot_convert_goes_out_as_the_glb_zipped_if_need_be(self):
+        self.web.model = b"glTF" + bytes(200_000)  # unreadable; zeros deflate to almost nothing
         self.web.status_replies = [self.web.finished(render=None)]
         await self.open_panel()
         await self.send_photo(10, "front-id")
@@ -775,7 +781,7 @@ class TripoBotTests(AsyncTestCase):
             self.assertEqual(archive.read(archive.namelist()[0]), self.web.model)
 
     async def test_a_model_too_big_even_zipped_goes_out_as_a_link(self):
-        self.web.model = os.urandom(50_000)  # random bytes do not deflate
+        self.web.model = os.urandom(50_000)  # random bytes neither convert nor deflate
         self.web.status_replies = [self.web.finished(render=None)]
         await self.open_panel()
         await self.send_photo(10, "front-id")
@@ -786,6 +792,32 @@ class TripoBotTests(AsyncTestCase):
         self.assertIn(self.web.url("model.glb"), link["text"])
         self.assertEqual(link["reply_markup"], tripo.link_keyboard(TASK_ID))
 
+    async def test_an_stl_too_big_is_zipped_then_an_obj_then_a_link(self):
+        # Random heights: the STL's floats barely deflate, the OBJ's text does.
+        self.web.model = noisy_grid(60)
+        sizes = await asyncio.to_thread(_converted_sizes, self.web.model)
+        self.assertLess(sizes["obj.zip"], sizes["stl.zip"])
+        self.web.status_replies = [self.web.finished(render=None)]
+        await self.open_panel()
+        await self.send_photo(10, "front-id")
+        for limit, name, note in (
+            (sizes["stl"], ".stl", "STL ·"),
+            (sizes["stl.zip"], ".stl.zip", "STL ·"),
+            (sizes["obj.zip"], ".obj.zip", "OBJ (STL больше 50 МБ даже в архиве)"),
+        ):
+            with self.subTest(limit=limit), patch.object(tripo, "TELEGRAM_UPLOAD_LIMIT", limit):
+                await self.press("tripo:go")
+                document = self.api.documents[-1]
+                self.assertTrue(document["name"].endswith(name), document["name"])
+                self.assertIn(note, document["caption"])
+        with zipfile.ZipFile(io.BytesIO(self.api.documents[-1]["data"])) as archive:
+            obj = archive.read(archive.namelist()[0]).decode()
+        self.assertEqual(obj.count("\nf "), 2 * 59 * 59)
+        with patch.object(tripo, "TELEGRAM_UPLOAD_LIMIT", sizes["obj.zip"] - 1):
+            await self.press("tripo:go")
+        self.assertEqual(len(self.api.documents), 3)
+        self.assertEqual(len([m for m in self.api.sent if "Скачать GLB" in m["text"]]), 1)
+
     # --- after a restart
 
     async def test_the_check_button_recovers_a_model_after_a_restart(self):
@@ -794,7 +826,7 @@ class TripoBotTests(AsyncTestCase):
         self.assertEqual(self.api.answers[-1], "Проверяю…")
         self.assertEqual(self.web.submits(), [])
         self.assertEqual(len(self.api.documents), 1)
-        self.assertEqual(self.api.documents[0]["name"], f"tripo_{TASK_ID[:8]}.glb")
+        self.assertEqual(self.api.documents[0]["name"], f"tripo_{TASK_ID[:8]}.stl")
 
     async def test_the_check_button_only_reports_progress_while_this_process_is_polling(self):
         self.flows[OWNER["id"]] = {**tripo.new_flow(OWNER["id"], DM, 0),
@@ -859,5 +891,23 @@ class DispatchTests(AsyncTestCase):
         command.assert_not_called()
 
 
+def _converted_sizes(glb: bytes) -> dict[str, int]:
+    """What each candidate file comes to for this GLB, to set limits between them. Named
+    as the bot names them: a zip stores the name, so a longer one makes a bigger archive."""
+    stem = Path(tripo.model_name(TASK_ID, tripo.DEFAULT_FACE_LIMIT, "glb")).stem
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        sizes = {}
+        for kind, convert in (("stl", mesh_export.glb_to_stl), ("obj", mesh_export.glb_to_obj)):
+            source = folder / f"{stem}.glb"
+            source.write_bytes(glb)
+            target = folder / f"{stem}.{kind}"
+            convert(source, target)
+            sizes[kind] = target.stat().st_size
+            sizes[f"{kind}.zip"] = tripo.zip_model(target).stat().st_size
+        return sizes
+
+
 if __name__ == "__main__":
     unittest.main()
+

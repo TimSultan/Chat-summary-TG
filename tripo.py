@@ -6,6 +6,11 @@ the one that node sends with these settings: model v3.1, Ultra geometry, and eve
 else off -- no texture, PBR, quad mesh, parts or rig. The only choice left to make in
 Telegram is the polygon budget.
 
+Tripo hands back a GLB; the bot sends an STL made from it (mesh_export.py: Z up,
+millimetres, 100 mm along the longest side), zipped when Telegram's 50 MB needs it. A
+model whose STL does not fit even zipped goes out as a zipped OBJ, which is several times
+smaller. A GLB the converter cannot read is sent as it came.
+
 Configured from the environment, read when used:
 
     TRIPO_WEB_URL   where image generator web is deployed. Optional: defaults to its
@@ -29,6 +34,7 @@ from pathlib import Path
 
 import aiohttp
 
+import mesh_export
 import stats
 
 COMMAND = "/tripo"
@@ -564,11 +570,55 @@ def model_name(task_id: str, faces: int | None, extension: str) -> str:
 
 
 def zip_model(path: Path) -> Path:
-    """A big GLB deflates by a useful fraction, often enough to fit Telegram's 50 MB."""
+    """A big model deflates by a useful fraction, often enough to fit Telegram's 50 MB.
+    Level 6: on a 100 MB STL it is as small as level 9 and four times quicker."""
     target = path.with_suffix(path.suffix + ".zip")
-    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         archive.write(path, arcname=path.name)
     return target
+
+
+def _fitting(path: Path, limit: int) -> Path | None:
+    """`path`, or its zip, whichever is the first to fit under `limit`; None if neither."""
+    if path.stat().st_size <= limit:
+        return path
+    zipped = zip_model(path)
+    if zipped.stat().st_size <= limit:
+        return zipped
+    zipped.unlink()
+    return None
+
+
+def file_to_send(glb: Path, log=print) -> tuple[Path | None, str]:
+    """(file, what to say about it) for a downloaded GLB; blocking, run it in a thread.
+
+    An STL first, zipped if it has to be, then a zipped OBJ for a model whose STL will not
+    fit even so, and the GLB itself if it cannot be converted at all. (None, "") when even
+    the best of them is over Telegram's limit: the caller sends a link instead.
+    """
+    limit = TELEGRAM_UPLOAD_LIMIT
+    size_note = f"{mesh_export.LONGEST_SIDE_MM:g} мм по длинной стороне"
+    try:
+        xs, ys, zs, indices = mesh_export.read_triangles(glb.read_bytes())
+        space = mesh_export.slicer_space(xs, ys, zs)
+        del xs, ys, zs
+        stl = glb.with_suffix(".stl")
+        mesh_export.write_stl(*space, indices, stl)
+        fitted = _fitting(stl, limit)
+        if fitted is not None:
+            return fitted, f"STL · {size_note}"
+        stl.unlink()
+        obj = glb.with_suffix(".obj")
+        mesh_export.write_obj(*space, indices, obj)
+        fitted = _fitting(obj, limit)
+        if fitted is not None:
+            return fitted, f"OBJ (STL больше 50 МБ даже в архиве) · {size_note}"
+        obj.unlink()
+        return None, ""
+    except Exception as e:
+        # The model was paid for: one the converter cannot read still goes out, as Tripo made it.
+        log(f"[tripo] could not convert {glb.name} to STL, sending the GLB: {e!r}")
+    return _fitting(glb, limit), ""
 
 
 def preview_to_jpeg(data: bytes, path: Path) -> Path:
