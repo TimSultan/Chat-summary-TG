@@ -25,6 +25,15 @@ from errors import ChatSummaryError
 # text sends it as a plain message instead of losing the post.
 CAPTION_LIMIT = 1024
 
+# Everything a chat member can send (Bot API ChatPermissions): a mute takes all of it.
+SEND_PERMISSIONS = (
+    "can_send_messages", "can_send_audios", "can_send_documents", "can_send_photos",
+    "can_send_videos", "can_send_video_notes", "can_send_voice_notes", "can_send_polls",
+    "can_send_other_messages", "can_add_web_page_previews",
+)
+# The rest of ChatPermissions, which a mute leaves to the chat's defaults.
+_OTHER_PERMISSIONS = ("can_change_info", "can_invite_users", "can_pin_messages", "can_manage_topics")
+
 
 def _api_error(method: str, data: dict) -> ChatSummaryError:
     """The error for a call Telegram refused. Carries Telegram's error_code and, for a
@@ -93,6 +102,20 @@ class TelegramBotAPI:
         """Lift a ban. only_if_banned, so that this never kicks out somebody who is in the
         chat right now -- which is what a bare unbanChatMember does to a current member."""
         await self._call("unbanChatMember", chat_id=chat_id, user_id=user_id, only_if_banned=True)
+
+    async def restrict_chat_member(self, chat_id, user_id: int, muted: bool) -> None:
+        """Mute somebody (bot_listener's /mutebot): no text and no media of any kind, until
+        lifted -- they stay in the chat and keep reading. muted=False lifts it.
+
+        Every right not about sending is passed as True, and so is every right on a lift:
+        a member's restriction can only take rights away from the chat's defaults, so True
+        means "the chat's default", which is how the Bot API lifts a restriction."""
+        permissions = {name: True for name in _OTHER_PERMISSIONS}
+        permissions.update({name: not muted for name in SEND_PERMISSIONS})
+        await self._call(
+            "restrictChatMember", chat_id=chat_id, user_id=user_id,
+            permissions=permissions, use_independent_chat_permissions=True,
+        )
 
     async def get_user_profile_photo(self, user_id) -> str | None:
         """The largest available profile-photo file id, if Telegram exposes one to the bot."""

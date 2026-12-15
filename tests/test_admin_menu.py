@@ -138,6 +138,8 @@ HANDLER_FOR_ACTION = {
     "deletepokras": "handle_delete_pokras_command",
     "banuser": "handle_ban_command",
     "unbanuser": "handle_ban_command",
+    "mutebot": "handle_ban_command",
+    "unmutebot": "handle_ban_command",
     "plant": "handle_plant_command",
     "plantreminder": "handle_plant_reminder_command",
     "replant": "handle_replant_command",

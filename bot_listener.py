@@ -367,7 +367,7 @@ async def _decline_game_callback(
     return True
 
 
-from bot_api import CAPTION_LIMIT, TelegramBotAPI
+from bot_api import CAPTION_LIMIT, SEND_PERMISSIONS, TelegramBotAPI
 from config import SUMMARY_COMMAND, build_session, load_config
 from critique import critique_work
 from errors import ChatSummaryError
@@ -514,6 +514,11 @@ REACTION_DELETE_EMOJI = frozenset({"✍", "✍️"})
 # above for the same reason they are apart from each other.
 BAN_COMMAND = "/banuser"
 UNBAN_COMMAND = "/unbanuser"
+# "/mutebot" takes the same targets as /banuser -- in reply to the person's message too --
+# and mutes instead: they stay in the chat and read, but cannot write or send any media
+# until "/unmutebot". The owner's alone as well (BAN_USERNAMES); anybody else gets silence.
+MUTE_COMMAND = "/mutebot"
+UNMUTE_COMMAND = "/unmutebot"
 BAN_USERNAMES = frozenset({"sultan_kembayev"})
 BAN_CALLBACK_PREFIX = "banuser"
 # How many people a name search offers to pick from; also what fits on one screen of buttons.
@@ -4179,6 +4184,11 @@ async def _run_admin_action(
         await handle_ban_command(
             api, telethon_client, message, command_text, entry, known_chat_ids,
             unban=action_id == "unbanuser", log=log,
+        )
+    elif action_id in ("mutebot", "unmutebot"):
+        await handle_ban_command(
+            api, telethon_client, message, command_text, entry, known_chat_ids,
+            unban=action_id == "unmutebot", mute=True, log=log,
         )
     elif action_id == "plant":
         await handle_plant_command(api, message, entry, admin_chat_id, log=log)
@@ -14493,11 +14503,74 @@ async def _ban_by_reply(api: TelegramBotAPI, message: dict, chat_id, target: dic
         log(f"[ban] could not tell {chat_id} about the ban: {e}")
 
 
+async def _mute_member(api: TelegramBotAPI, chat_id, target: dict, where: str, lift: bool = False,
+                       log=print) -> tuple[str, str | None]:
+    """Mute somebody in chat_id -- or, with lift, unmute them. Returns the line for whoever
+    asked, and the line for the chat: None when nothing changed (an administrator,
+    somebody banned, already muted or not muted, Telegram refusing)."""
+    member = {}
+    try:
+        member = await api.get_chat_member(chat_id, target["id"])
+    except Exception as e:  # noqa: BLE001 -- the target already says who it is
+        log(f"[mute] getChatMember for {target['id']} failed: {e}")
+    user = member.get("user") or {}
+    name = bot_users.display_name(user) or target.get("name") or ""
+    if len(name) > 64:
+        name = name[:63] + "…"
+    username = user.get("username") or target.get("username")
+    label = _ban_label(name, username, target["id"])
+    public = bot_users.person_label(name, username, target["id"])
+    status = member.get("status")
+    if status in ("creator", "administrator"):
+        return f"{label} -- администратор чата: администратора бот замутить не может.", None
+    if status == "kicked":
+        return f"{label}: в бане {where} -- мут ни к чему.", None
+    if lift and status != "restricted" and status is not None:
+        return f"{label}: не в муте {where} -- ничего не менял.", None
+    if not lift and status == "restricted" and not any(member.get(p, True) for p in SEND_PERMISSIONS):
+        return f"{label}: уже в муте {where}. Снять: {UNMUTE_COMMAND} {target['id']}", None
+    try:
+        await api.restrict_chat_member(chat_id, target["id"], muted=not lift)
+    except Exception as e:  # noqa: BLE001 -- most often: the bot has no right to restrict
+        log(f"[mute] {'unmuting' if lift else 'muting'} {target['id']} in {chat_id} failed: {e}")
+        return f"Не получилось {'снять мут' if lift else 'замутить'}: {e}", None
+    log(f"[mute] {'unmuted' if lift else 'muted'} {target['id']} in {chat_id}")
+    if lift:
+        return f"🔊 Мут снят: {label} {where}.", f"🔊 Мут снят: {public}"
+    return (
+        f"🔇 Мут: {label} {where} -- ни сообщений, ни медиа. Снять: {UNMUTE_COMMAND} {target['id']}",
+        f"🔇 Мут: {public}",
+    )
+
+
+async def _mute_by_reply(api: TelegramBotAPI, message: dict, chat_id, target: dict, lift: bool = False,
+                         log=print) -> None:
+    """/mutebot (or /unmutebot) typed in the group in reply to the person's own message:
+    done at once, the command deleted, the chat told. When nothing changed, the reason is
+    answered under the command instead, which then stays, so the owner sees why."""
+    told, public = await _mute_member(api, chat_id, target, "в этом чате", lift=lift, log=log)
+    if public is None:
+        try:
+            await api.send_message(chat_id, told, reply_to_message_id=message.get("message_id"), parse_mode=None)
+        except Exception as e:  # noqa: BLE001
+            log(f"[mute] failed to reply: {e}")
+        return
+    await api.delete_message(chat_id, message.get("message_id"))
+    try:
+        await api.send_message(chat_id, public, parse_mode=None)
+    except Exception as e:  # noqa: BLE001
+        log(f"[mute] could not tell {chat_id} about it: {e}")
+
+
 async def handle_ban_command(api: TelegramBotAPI, telethon_client, message: dict, command_text: str,
                              home_chat_ref: str | None, known_chat_ids: dict, unban: bool = False,
-                             log=print) -> None:
-    """/banuser and /unbanuser. The owner only (BAN_USERNAMES); anybody else typing
-    /banuser in a group gets a fake ban as a joke (/unbanuser: silence), in the DM one line."""
+                             mute: bool = False, log=print) -> None:
+    """/banuser and /unbanuser -- or, with mute, /mutebot and /unmutebot (unban then
+    lifts the mute). The owner only (BAN_USERNAMES); anybody else typing /banuser in a
+    group gets a fake ban as a joke (the other three: silence), in the DM one line.
+
+    A mute needs no confirmation, being undone by one command: it lands as soon as the
+    person is known. Only a name that fits several people stops to ask, by id."""
     chat = message.get("chat") or {}
     actor = message.get("from") or {}
     private = chat.get("type") == "private"
@@ -14514,10 +14587,15 @@ async def handle_ban_command(api: TelegramBotAPI, telethon_client, message: dict
     if not _is_ban_owner(actor):
         if private:
             await reply("Эта команда только для владельца бота.")
-        elif not unban:
+        elif not unban and not mute:
             await _joke_ban(api, message, command_text, log=log)
         return
-    command = UNBAN_COMMAND if unban else BAN_COMMAND
+    if mute:
+        command = UNMUTE_COMMAND if unban else MUTE_COMMAND
+    else:
+        command = UNBAN_COMMAND if unban else BAN_COMMAND
+    # A name is looked up among the banned only to lift a ban: a muted member is a member.
+    search_banned = unban and not mute
 
     if private:
         chat_id = (
@@ -14526,7 +14604,7 @@ async def handle_ban_command(api: TelegramBotAPI, telethon_client, message: dict
         )
         where = "в основном чате"
         if chat_id is None:
-            await reply("Не нашёл основной чат -- некуда банить.")
+            await reply("Не нашёл основной чат -- " + ("некуда мутить." if mute else "некуда банить."))
             return
         # The userbot finds the main chat by its configured reference, which it always
         # can; a bare -100... id it can only while that chat is in its cache.
@@ -14558,6 +14636,9 @@ async def handle_ban_command(api: TelegramBotAPI, telethon_client, message: dict
             private and (replied_message.get("forward_origin") or replied_message.get("forward_date"))):
         target = {"id": int(replied["id"]), "name": bot_users.display_name(replied),
                   "username": replied.get("username")}
+        if not private and mute:
+            await _mute_by_reply(api, message, chat_id, target, lift=unban, log=log)
+            return
         if not private and not unban:
             await _ban_by_reply(api, message, chat_id, target, log=log)
             return
@@ -14580,7 +14661,7 @@ async def handle_ban_command(api: TelegramBotAPI, telethon_client, message: dict
         by_username = await _find_by_username(telethon_client, home_chat_ref, argument, log=log)
         people = [by_username] if by_username else []
         for person in await _find_by_name(telethon_client, member_chat_ref, home_chat_ref, argument,
-                                          banned=unban, log=log):
+                                          banned=search_banned, log=log):
             if all(person["id"] != known["id"] for known in people) and len(people) < BAN_PICK_LIMIT:
                 people.append(person)
         name_query = argument
@@ -14596,14 +14677,14 @@ async def handle_ban_command(api: TelegramBotAPI, telethon_client, message: dict
     if target is None:
         if people is None:
             people = await _find_by_name(telethon_client, member_chat_ref, home_chat_ref, name_query,
-                                         banned=unban, log=log)
+                                         banned=search_banned, log=log)
         if not people:
             await reply(
                 f"Не нашёл «{name_query}» {where}. Попробуй ответом на сообщение этого человека "
                 f"или по числовому id: {command} 123456789"
             )
             return
-        if len(people) > 1 and not unban:
+        if len(people) > 1 and not unban and not mute:
             await reply(
                 f"По «{name_query}» нашлось несколько человек. Кого забанить {where}?",
                 reply_markup=_ban_pick_keyboard(chat_id, people),
@@ -14618,6 +14699,18 @@ async def handle_ban_command(api: TelegramBotAPI, telethon_client, message: dict
         target = people[0]
         if asked and (target.get("username") or "").lower() != asked:
             asked = ""  # found by name: no username was typed to compare with
+
+    if mute:
+        told, public = await _mute_member(api, chat_id, target, where, lift=unban, log=log)
+        if public is not None and private:
+            try:
+                await api.send_message(chat_id, public, parse_mode=None)
+                told += " Написал об этом в чате."
+            except Exception as e:  # noqa: BLE001
+                told += f" Написать в чат не получилось: {e}"
+                log(f"[mute] could not tell {chat_id} about it: {e}")
+        await reply(told)
+        return
 
     if unban:
         member = {}
@@ -15705,6 +15798,13 @@ async def _dispatch_update(
         await handle_ban_command(
             api, telethon_client, message, command_text, home_chat_ref, known_chat_ids,
             unban=ban_match.group(1).lower() == UNBAN_COMMAND, log=log,
+        )
+        return
+    mute_match = re.match(rf"^({re.escape(MUTE_COMMAND)}|{re.escape(UNMUTE_COMMAND)})(?:\s|$)", command_text, re.IGNORECASE)
+    if mute_match:
+        await handle_ban_command(
+            api, telethon_client, message, command_text, home_chat_ref, known_chat_ids,
+            unban=mute_match.group(1).lower() == UNMUTE_COMMAND, mute=True, log=log,
         )
         return
     if re.match(rf"^{re.escape(DELETE_POKRAS_COMMAND)}(?:\s|$)", command_text, re.IGNORECASE):

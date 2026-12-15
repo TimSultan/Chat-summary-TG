@@ -1,5 +1,6 @@
 """/banuser and /unbanuser: the owner's ban -- one confirmation before it lands, except in
-reply to the person's own message in the group, which bans at once and tells the chat."""
+reply to the person's own message in the group, which bans at once and tells the chat.
+/mutebot and /unmutebot: the same targets, no confirmation, and a mute instead of a ban."""
 
 import asyncio
 import sys
@@ -22,9 +23,11 @@ TARGET_ID = 555
 
 
 class FakeApi:
-    def __init__(self, member=None, ban_error=None):
+    def __init__(self, member=None, ban_error=None, restrict_error=None):
         self.sent, self.edits, self.answered = [], [], []
         self.banned, self.unbanned, self.deleted = [], [], []
+        self.restricted = []
+        self.restrict_error = restrict_error
         self.member = member if member is not None else {
             "status": "member", "user": {"id": TARGET_ID, "first_name": "Павел", "username": "Alecsiel"},
         }
@@ -46,6 +49,11 @@ class FakeApi:
 
     async def unban_chat_member(self, chat_id, user_id):
         self.unbanned.append((chat_id, user_id))
+
+    async def restrict_chat_member(self, chat_id, user_id, muted):
+        if self.restrict_error:
+            raise RuntimeError(self.restrict_error)
+        self.restricted.append((chat_id, user_id, muted))
 
     async def delete_message(self, chat_id, message_id):
         self.deleted.append((chat_id, message_id))
@@ -109,7 +117,10 @@ def _message(text, sender=OWNER, chat_id=DM, reply_to=None, forward_origin=None)
     return message
 
 
-class BanCommandTests(unittest.TestCase):
+class ChatFixture:
+    """The userbot, the people who started the bot and the stats, all stubbed: shared by
+    the ban and the mute tests."""
+
     def setUp(self):
         async def resolve(*args, **kwargs):
             return MAIN_CHAT
@@ -127,6 +138,8 @@ class BanCommandTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+
+class BanCommandTests(ChatFixture, unittest.TestCase):
     def _command(self, text, api=None, telethon=None, **message):
         api = api or FakeApi()
         asyncio.run(bot_listener.handle_ban_command(
@@ -390,6 +403,162 @@ class BanDispatchTests(unittest.TestCase):
             "id": "cb", "from": OWNER, "data": bot_listener._ban_callback_data("ban", MAIN_CHAT, TARGET_ID),
             "message": {"message_id": 1, "chat": {"id": DM, "type": "private"}},
         }}), [("callback", None)])
+
+
+
+MUTED = {"status": "restricted", "user": {"id": TARGET_ID, "first_name": "Павел", "username": "Alecsiel"},
+         **{name: False for name in bot_listener.SEND_PERMISSIONS}}
+
+
+class MuteCommandTests(ChatFixture, unittest.TestCase):
+    def _command(self, text, api=None, telethon=None, **message):
+        api = api or FakeApi()
+        asyncio.run(bot_listener.handle_ban_command(
+            api, telethon, _message(text, **message), text, "Chat", {},
+            unban=text.startswith(bot_listener.UNMUTE_COMMAND), mute=True, log=lambda *_: None,
+        ))
+        return api
+
+    def test_in_reply_in_a_group_it_mutes_at_once_deletes_the_command_and_tells_the_chat(self):
+        target = {"id": COURTNEY_ID, "first_name": "Courtney", "last_name": "Hernandez"}
+        api = FakeApi(member={"status": "member", "user": target})
+        self._command("/mutebot", api=api, chat_id=GROUP, reply_to=target)
+        self.assertEqual(api.restricted, [(GROUP, COURTNEY_ID, True)])
+        self.assertEqual((api.banned, api.deleted), ([], [(GROUP, 7)]))
+        self.assertEqual([(m["chat_id"], m["text"]) for m in api.sent], [(GROUP, "🔇 Мут: Courtney Hernandez")])
+
+    def test_in_reply_in_a_group_unmute_lifts_it_the_same_way(self):
+        target = {"id": TARGET_ID, "first_name": "Павел", "username": "Alecsiel"}
+        api = FakeApi(member=MUTED)
+        self._command("/unmutebot", api=api, chat_id=GROUP, reply_to=target)
+        self.assertEqual(api.restricted, [(GROUP, TARGET_ID, False)])
+        self.assertEqual(api.deleted, [(GROUP, 7)])
+        self.assertEqual(api.sent[-1]["text"], "🔊 Мут снят: Павел (@Alecsiel)")
+
+    def test_by_username_in_the_dm_it_mutes_in_the_main_chat_without_asking(self):
+        telethon = FakeTelethon(SimpleNamespace(id=TARGET_ID, first_name="Павел", last_name=None, username="Alecsiel"))
+        api = self._command("/mutebot @Alecsiel", telethon=telethon)
+        self.assertEqual(api.restricted, [(MAIN_CHAT, TARGET_ID, True)])
+        self.assertEqual((api.sent[0]["chat_id"], api.sent[0]["text"]), (MAIN_CHAT, "🔇 Мут: Павел (@Alecsiel)"))
+        answer = api.sent[-1]
+        self.assertEqual(answer["chat_id"], DM)
+        self.assertIn("🔇 Мут: Павел (@Alecsiel) в основном чате", answer["text"])
+        self.assertIn(f"/unmutebot {TARGET_ID}", answer["text"])
+        self.assertIn("Написал об этом в чате", answer["text"])
+        self.assertIsNone(answer["reply_markup"])
+
+    def test_by_id_in_a_group_the_answer_under_the_command_is_the_only_line(self):
+        api = self._command(f"/mutebot {TARGET_ID}", chat_id=GROUP)
+        self.assertEqual(api.restricted, [(GROUP, TARGET_ID, True)])
+        self.assertEqual(len(api.sent), 1)
+        self.assertEqual((api.sent[0]["chat_id"], api.sent[0]["reply_to"]), (GROUP, 7))
+        self.assertIn("в этом чате", api.sent[0]["text"])
+
+    def test_anybody_else_gets_silence_in_a_group_and_a_no_in_the_dm(self):
+        target = {"id": COURTNEY_ID, "first_name": "Courtney"}
+        for text in ("/mutebot @Alecsiel", f"/unmutebot {TARGET_ID}"):
+            api = self._command(text, sender=STRANGER, chat_id=GROUP, reply_to=target)
+            self.assertEqual((api.sent, api.restricted, api.deleted), ([], [], []))
+        api = self._command("/mutebot @Alecsiel", sender=STRANGER, chat_id=2)
+        self.assertEqual(api.restricted, [])
+        self.assertIn("только для владельца", api.sent[-1]["text"])
+
+    def test_an_administrator_is_answered_and_the_command_stays(self):
+        target = {"id": TARGET_ID, "first_name": "Админ"}
+        api = FakeApi(member={"status": "administrator", "user": target})
+        self._command("/mutebot", api=api, chat_id=GROUP, reply_to=target)
+        self.assertEqual((api.restricted, api.deleted), ([], []))
+        self.assertIn("администратора бот замутить не может", api.sent[-1]["text"])
+        self.assertEqual(api.sent[-1]["reply_to"], 7)
+
+    def test_somebody_already_muted_is_not_muted_again(self):
+        api = self._command(f"/mutebot {TARGET_ID}", api=FakeApi(member=MUTED))
+        self.assertEqual(api.restricted, [])
+        self.assertIn("уже в муте", api.sent[-1]["text"])
+
+    def test_restricted_but_still_able_to_write_is_muted(self):
+        partly = {**MUTED, "can_send_messages": True}
+        api = self._command(f"/mutebot {TARGET_ID}", api=FakeApi(member=partly))
+        self.assertEqual(api.restricted, [(MAIN_CHAT, TARGET_ID, True)])
+
+    def test_unmuting_somebody_not_muted_changes_nothing(self):
+        api = self._command(f"/unmutebot {TARGET_ID}")
+        self.assertEqual(api.restricted, [])
+        self.assertIn("не в муте", api.sent[-1]["text"])
+
+    def test_unmute_by_id_in_the_dm_lifts_it_in_the_main_chat(self):
+        api = self._command(f"/unmutebot {TARGET_ID}", api=FakeApi(member=MUTED))
+        self.assertEqual(api.restricted, [(MAIN_CHAT, TARGET_ID, False)])
+        self.assertIn("🔊 Мут снят: Павел (@Alecsiel) в основном чате", api.sent[-1]["text"])
+
+    def test_a_mute_telegram_refuses_is_reported(self):
+        api = self._command(f"/mutebot {TARGET_ID}", api=FakeApi(restrict_error="not enough rights"))
+        self.assertIn("Не получилось замутить: not enough rights", api.sent[-1]["text"])
+
+    def test_a_name_that_fits_several_people_is_listed_by_id(self):
+        other = _member(888, "Courtney", "Love")
+        api = self._command("/mutebot Courtney", telethon=FakeTelethon(members=[COURTNEY, other]))
+        self.assertEqual(api.restricted, [])
+        self.assertIn(f"/mutebot {COURTNEY_ID}", api.sent[-1]["text"])
+        self.assertIn("/mutebot 888", api.sent[-1]["text"])
+        self.assertIsNone(api.sent[-1]["reply_markup"])
+
+    def test_no_target_at_all_explains_how(self):
+        self.assertIn("/mutebot @username", self._command("/mutebot").sent[-1]["text"])
+
+
+class MuteDispatchTests(unittest.TestCase):
+    def _dispatch(self, message):
+        calls = []
+
+        async def command(*args, **kwargs):
+            calls.append((kwargs.get("unban"), kwargs.get("mute")))
+
+        cfg = SimpleNamespace(listener_allowed_chats=[], stats_enabled=False)
+
+        async def go():
+            with patch.object(bot_listener, "handle_ban_command", command):
+                await bot_listener._dispatch_update(
+                    {"message": message}, FakeApi(), None, cfg, None, "testbot", 1, set(), asyncio.Queue(),
+                    set(), "chat", {}, {}, {}, {}, log=lambda *_: None,
+                )
+
+        asyncio.run(go())
+        return calls
+
+    def test_both_commands_reach_the_handler_as_a_mute(self):
+        self.assertEqual(self._dispatch(_message("/mutebot @x")), [(False, True)])
+        self.assertEqual(self._dispatch(_message("/unmutebot @x")), [(True, True)])
+        self.assertEqual(self._dispatch(_message("/mutebot@testbot", chat_id=GROUP, reply_to=OWNER)), [(False, True)])
+        self.assertEqual(self._dispatch(_message("/banuser @x")), [(False, None)])
+
+
+class RestrictPayloadTests(unittest.TestCase):
+    def _payload(self, muted):
+        import bot_api
+
+        api = bot_api.TelegramBotAPI("token", session=None)
+        calls = []
+
+        async def call(method, **params):
+            calls.append((method, params))
+
+        api._call = call
+        asyncio.run(api.restrict_chat_member(GROUP, TARGET_ID, muted=muted))
+        self.assertEqual(calls[0][0], "restrictChatMember")
+        return calls[0][1]
+
+    def test_a_mute_takes_every_send_right_and_leaves_the_rest_to_the_chat(self):
+        params = self._payload(muted=True)
+        permissions = params["permissions"]
+        self.assertEqual((params["chat_id"], params["user_id"]), (GROUP, TARGET_ID))
+        self.assertTrue(params["use_independent_chat_permissions"])
+        self.assertFalse(any(permissions[name] for name in bot_listener.SEND_PERMISSIONS))
+        self.assertTrue(permissions["can_invite_users"])
+        self.assertNotIn("until_date", params)
+
+    def test_an_unmute_passes_every_right_as_true(self):
+        self.assertTrue(all(self._payload(muted=False)["permissions"].values()))
 
 
 if __name__ == "__main__":
