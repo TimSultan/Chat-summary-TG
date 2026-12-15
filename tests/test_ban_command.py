@@ -419,13 +419,15 @@ class MuteCommandTests(ChatFixture, unittest.TestCase):
         ))
         return api
 
-    def test_in_reply_in_a_group_it_mutes_at_once_deletes_the_command_and_tells_the_chat(self):
+    def test_in_reply_in_a_group_it_mutes_deletes_the_command_and_answers_their_message(self):
         target = {"id": COURTNEY_ID, "first_name": "Courtney", "last_name": "Hernandez"}
         api = FakeApi(member={"status": "member", "user": target})
         self._command("/mutebot", api=api, chat_id=GROUP, reply_to=target)
         self.assertEqual(api.restricted, [(GROUP, COURTNEY_ID, True)])
         self.assertEqual((api.banned, api.deleted), ([], [(GROUP, 7)]))
-        self.assertEqual([(m["chat_id"], m["text"]) for m in api.sent], [(GROUP, "🔇 Мут: Courtney Hernandez")])
+        # Under the muted person's own message (6), not the deleted command (7).
+        self.assertEqual([(m["chat_id"], m["text"], m["reply_to"]) for m in api.sent],
+                         [(GROUP, "Молчать, бот ебаный", 6)])
 
     def test_in_reply_in_a_group_unmute_lifts_it_the_same_way(self):
         target = {"id": TARGET_ID, "first_name": "Павел", "username": "Alecsiel"}
@@ -433,13 +435,14 @@ class MuteCommandTests(ChatFixture, unittest.TestCase):
         self._command("/unmutebot", api=api, chat_id=GROUP, reply_to=target)
         self.assertEqual(api.restricted, [(GROUP, TARGET_ID, False)])
         self.assertEqual(api.deleted, [(GROUP, 7)])
-        self.assertEqual(api.sent[-1]["text"], "🔊 Мут снят: Павел (@Alecsiel)")
+        self.assertEqual((api.sent[-1]["text"], api.sent[-1]["reply_to"]), ("🔊 Мут снят: Павел (@Alecsiel)", 6))
 
     def test_by_username_in_the_dm_it_mutes_in_the_main_chat_without_asking(self):
         telethon = FakeTelethon(SimpleNamespace(id=TARGET_ID, first_name="Павел", last_name=None, username="Alecsiel"))
         api = self._command("/mutebot @Alecsiel", telethon=telethon)
         self.assertEqual(api.restricted, [(MAIN_CHAT, TARGET_ID, True)])
-        self.assertEqual((api.sent[0]["chat_id"], api.sent[0]["text"]), (MAIN_CHAT, "🔇 Мут: Павел (@Alecsiel)"))
+        self.assertEqual((api.sent[0]["chat_id"], api.sent[0]["text"]),
+                         (MAIN_CHAT, "Павел (@Alecsiel), молчать, бот ебаный"))
         answer = api.sent[-1]
         self.assertEqual(answer["chat_id"], DM)
         self.assertIn("🔇 Мут: Павел (@Alecsiel) в основном чате", answer["text"])
@@ -447,12 +450,32 @@ class MuteCommandTests(ChatFixture, unittest.TestCase):
         self.assertIn("Написал об этом в чате", answer["text"])
         self.assertIsNone(answer["reply_markup"])
 
-    def test_by_id_in_a_group_the_answer_under_the_command_is_the_only_line(self):
+    def test_by_id_in_a_group_the_command_goes_and_the_chat_gets_one_line_without_the_id(self):
         api = self._command(f"/mutebot {TARGET_ID}", chat_id=GROUP)
         self.assertEqual(api.restricted, [(GROUP, TARGET_ID, True)])
+        self.assertEqual(api.deleted, [(GROUP, 7)])
+        self.assertEqual([(m["chat_id"], m["text"]) for m in api.sent],
+                         [(GROUP, "Павел (@Alecsiel), молчать, бот ебаный")])
+
+    def test_by_username_in_a_group_the_command_goes_and_no_id_is_written(self):
+        telethon = FakeTelethon(SimpleNamespace(id=TARGET_ID, first_name="Павел", last_name=None, username="Alecsiel"))
+        api = self._command("/mutebot @Alecsiel", telethon=telethon, chat_id=GROUP)
+        self.assertEqual(api.restricted, [(GROUP, TARGET_ID, True)])
+        self.assertEqual(api.deleted, [(GROUP, 7)])
         self.assertEqual(len(api.sent), 1)
-        self.assertEqual((api.sent[0]["chat_id"], api.sent[0]["reply_to"]), (GROUP, 7))
-        self.assertIn("в этом чате", api.sent[0]["text"])
+        self.assertNotIn(str(TARGET_ID), api.sent[0]["text"])
+
+    def test_somebody_with_no_name_known_gets_the_bare_phrase_never_their_id(self):
+        api = FakeApi(member={"status": "member", "user": {"id": TARGET_ID}})
+        self._command(f"/mutebot {TARGET_ID}", api=api, chat_id=GROUP)
+        self.assertEqual(api.sent[-1]["text"], "Молчать, бот ебаный")
+
+    def test_in_a_group_nothing_written_carries_the_id_even_when_nothing_changed(self):
+        for member in (MUTED, {"status": "member", "user": {"id": TARGET_ID}}):
+            for text in (f"/mutebot {TARGET_ID}", f"/unmutebot {TARGET_ID}"):
+                api = self._command(text, api=FakeApi(member=member), chat_id=GROUP)
+                self.assertEqual(api.deleted, [(GROUP, 7)])
+                self.assertTrue(all(str(TARGET_ID) not in m["text"] for m in api.sent), api.sent)
 
     def test_anybody_else_gets_silence_in_a_group_and_a_no_in_the_dm(self):
         target = {"id": COURTNEY_ID, "first_name": "Courtney"}
@@ -463,13 +486,12 @@ class MuteCommandTests(ChatFixture, unittest.TestCase):
         self.assertEqual(api.restricted, [])
         self.assertIn("только для владельца", api.sent[-1]["text"])
 
-    def test_an_administrator_is_answered_and_the_command_stays(self):
+    def test_an_administrator_is_not_muted_and_the_chat_is_told_why(self):
         target = {"id": TARGET_ID, "first_name": "Админ"}
         api = FakeApi(member={"status": "administrator", "user": target})
         self._command("/mutebot", api=api, chat_id=GROUP, reply_to=target)
-        self.assertEqual((api.restricted, api.deleted), ([], []))
+        self.assertEqual((api.restricted, api.deleted), ([], [(GROUP, 7)]))
         self.assertIn("администратора бот замутить не может", api.sent[-1]["text"])
-        self.assertEqual(api.sent[-1]["reply_to"], 7)
 
     def test_somebody_already_muted_is_not_muted_again(self):
         api = self._command(f"/mutebot {TARGET_ID}", api=FakeApi(member=MUTED))
@@ -502,6 +524,14 @@ class MuteCommandTests(ChatFixture, unittest.TestCase):
         self.assertIn(f"/mutebot {COURTNEY_ID}", api.sent[-1]["text"])
         self.assertIn("/mutebot 888", api.sent[-1]["text"])
         self.assertIsNone(api.sent[-1]["reply_markup"])
+
+    def test_in_a_group_a_name_that_fits_several_people_lists_no_ids(self):
+        other = _member(888, "Courtney", "Love")
+        api = self._command("/mutebot Courtney", telethon=FakeTelethon(members=[COURTNEY, other]), chat_id=GROUP)
+        self.assertEqual(api.restricted, [])
+        self.assertNotIn(str(COURTNEY_ID), api.sent[-1]["text"])
+        self.assertNotIn("888", api.sent[-1]["text"])
+        self.assertIn("ответом на сообщение", api.sent[-1]["text"])
 
     def test_no_target_at_all_explains_how(self):
         self.assertIn("/mutebot @username", self._command("/mutebot").sent[-1]["text"])
