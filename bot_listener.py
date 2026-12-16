@@ -14553,19 +14553,18 @@ async def _mute_member(api: TelegramBotAPI, chat_id, target: dict, where: str, l
     return True, f"🔇 Мут: {label} {where} -- ни сообщений, ни медиа.{hint}", public
 
 
-async def _delete_owner_command(api: TelegramBotAPI, telethon_client, message: dict, command: str,
-                                log=print) -> bool:
-    """The owner's /mutebot in the group, deleted. True when it is gone.
+async def _delete_with_userbot(api: TelegramBotAPI, telethon_client, chat_id, message_id, what: str,
+                               log=print) -> str | None:
+    """Delete a message in a group: None when it is gone, else Telegram's reason to the bot.
 
-    The bot deletes it when it has the right to ("Удаление сообщений" -- a separate
-    switch from the right to restrict, so a bot can mute and still not delete). Else the
-    userbot tries: it can delete its own account's messages, and anybody's as an admin.
-    Else the owner is told why in the DM -- never in the chat -- and the log says so too."""
-    chat_id, message_id = (message.get("chat") or {}).get("id"), message.get("message_id")
+    The bot first, when it has the right to ("Удаление сообщений" -- a separate switch from
+    the right to restrict, so a bot can mute and still not delete). Else the userbot: it can
+    delete its own account's messages, and anybody's as an admin of the chat. Both refusals
+    are logged with what Telegram said, never swallowed."""
     error = await api.delete_message_or_error(chat_id, message_id)
     if error is None:
-        return True
-    log(f"[mute] the bot could not delete {command} ({message_id}) in {chat_id}: {error}")
+        return None
+    log(f"[delete] the bot could not delete {what} ({message_id}) in {chat_id}: {error}")
     if telethon_client is not None:
         try:
             chat = await asyncio.wait_for(
@@ -14575,23 +14574,39 @@ async def _delete_owner_command(api: TelegramBotAPI, telethon_client, message: d
                 telethon_client.delete_messages(chat, [message_id]), timeout=CHAT_RESOLVE_TIMEOUT_SECONDS,
             )
             if sum(getattr(a, "pts_count", 0) or 0 for a in (affected or [])) > 0:
-                log(f"[mute] the userbot deleted {command} ({message_id}) in {chat_id}")
-                return True
-            log(f"[mute] the userbot deleted nothing either in {chat_id}")
+                log(f"[delete] the userbot deleted {what} ({message_id}) in {chat_id}")
+                return None
+            log(f"[delete] the userbot deleted nothing either in {chat_id}")
         except Exception as e:  # noqa: BLE001
-            log(f"[mute] the userbot could not delete it either: {e!r}")
-    owner_id = (message.get("from") or {}).get("id")
-    if owner_id is not None:
-        try:
-            await api.send_message(
-                owner_id,
-                f"Не смог удалить твою команду {command} в чате.\n"
-                f"Telegram ответил: {error}\n"
-                "Дай боту в настройках чата право администратора «Удаление сообщений».",
-                parse_mode=None,
-            )
-        except Exception as e:  # noqa: BLE001 -- the owner never opened the DM
-            log(f"[mute] could not tell the owner in the DM: {e}")
+            log(f"[delete] the userbot could not delete it either: {e!r}")
+    return error
+
+
+async def _tell_no_delete_right(api: TelegramBotAPI, user_id, what: str, error: str, log=print) -> None:
+    """In the DM -- never the chat -- why something stayed, and the right that fixes it."""
+    if user_id is None:
+        return
+    try:
+        await api.send_message(
+            user_id,
+            f"Не смог удалить {what} в чате.\n"
+            f"Telegram ответил: {error}\n"
+            "Дай боту в настройках чата право администратора «Удаление сообщений».",
+            parse_mode=None,
+        )
+    except Exception as e:  # noqa: BLE001 -- they never opened the DM
+        log(f"[delete] could not tell {user_id} in the DM: {e}")
+
+
+async def _delete_owner_command(api: TelegramBotAPI, telethon_client, message: dict, command: str,
+                                log=print) -> bool:
+    """The owner's /mutebot in the group, deleted (_delete_with_userbot). True when it is
+    gone; else the owner is told why in the DM."""
+    chat_id, message_id = (message.get("chat") or {}).get("id"), message.get("message_id")
+    error = await _delete_with_userbot(api, telethon_client, chat_id, message_id, command, log=log)
+    if error is None:
+        return True
+    await _tell_no_delete_right(api, (message.get("from") or {}).get("id"), f"твою команду {command}", error, log=log)
     return False
 
 
@@ -14865,7 +14880,8 @@ async def handle_ban_callback(api: TelegramBotAPI, callback: dict, log=print) ->
     await finish(f"🚫 Бан: {who} {where}. {told} Снять: {UNBAN_COMMAND} {user_id}")
 
 
-async def handle_moderator_reaction(api: TelegramBotAPI, cfg, reaction: dict, log=print) -> bool:
+async def handle_moderator_reaction(api: TelegramBotAPI, cfg, reaction: dict, log=print,
+                                    telethon_client=None) -> bool:
     """Delete a message a moderator has just reacted ✍️ to. True when it was deleted.
 
     Only a reaction that is being ADDED counts -- Telegram sends the full new set, so a
@@ -14873,8 +14889,10 @@ async def handle_moderator_reaction(api: TelegramBotAPI, cfg, reaction: dict, lo
     taking one away must never delete anything. Only in a tracked chat, so the same tap in
     any other group the bot sits in does nothing. An anonymous admin reacts as the chat
     (no `user` in the update) and cannot be told apart from any other admin, so it is
-    ignored. The bot needs delete rights, and Telegram refuses deletions older than 48
-    hours; delete_message swallows both, and the log line says it was attempted.
+    ignored.
+
+    Deleted as /mutebot's command is (_delete_with_userbot): by the bot when it has the
+    right to, else by the userbot. When neither can, the moderator is told why in the DM.
     """
     user = reaction.get("user") or {}
     username = str(user.get("username") or "").lstrip("@").lower()
@@ -14898,7 +14916,10 @@ async def handle_moderator_reaction(api: TelegramBotAPI, cfg, reaction: dict, lo
     if chat_id is None or message_id is None:
         return False
     log(f"[bot_listener] @{username} reacted ✍️ -- deleting message {message_id} in chat {chat_id}")
-    await api.delete_message(chat_id, message_id)
+    error = await _delete_with_userbot(api, telethon_client, chat_id, message_id, "the ✍️ message", log=log)
+    if error is not None:
+        await _tell_no_delete_right(api, user.get("id"), "сообщение по ✍️", error, log=log)
+        return False
     return True
 
 
@@ -15388,7 +15409,7 @@ async def _dispatch_update(
     seabattle_games = seabattle_games if seabattle_games is not None else {}
     reaction = update.get("message_reaction")
     if reaction is not None:
-        await handle_moderator_reaction(api, cfg, reaction, log=log)
+        await handle_moderator_reaction(api, cfg, reaction, log=log, telethon_client=telethon_client)
         return
     member_update = update.get("chat_member")
     if member_update is not None:

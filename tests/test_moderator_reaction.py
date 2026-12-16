@@ -9,6 +9,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -20,11 +21,30 @@ CFG = SimpleNamespace(listener_allowed_chats=["examplechat"])
 
 
 class FakeApi:
-    def __init__(self):
-        self.deleted = []
+    def __init__(self, delete_error=None):
+        self.deleted, self.sent = [], []
+        self.delete_error = delete_error
 
-    async def delete_message(self, chat_id, message_id):
+    async def delete_message_or_error(self, chat_id, message_id):
+        if self.delete_error:
+            return self.delete_error
         self.deleted.append((chat_id, message_id))
+        return None
+
+    async def send_message(self, chat_id, text, reply_to_message_id=None, reply_markup=None, parse_mode=None):
+        self.sent.append((chat_id, text))
+        return {"message_id": 1}
+
+
+class FakeUserbot:
+    def __init__(self, can_delete=True):
+        self.can_delete, self.deleted = can_delete, []
+
+    async def delete_messages(self, chat, message_ids):
+        if not self.can_delete:
+            raise RuntimeError("MessageDeleteForbiddenError")
+        self.deleted.append((chat, list(message_ids)))
+        return [SimpleNamespace(pts=1, pts_count=len(message_ids))]
 
 
 def _reaction(username="sultan_kembayev", new=("✍",), old=(), chat=None, message_id=77):
@@ -80,6 +100,47 @@ class ModeratorReactionTests(unittest.TestCase):
         reaction = _reaction(new=())
         reaction["new_reaction"] = [{"type": "custom_emoji", "custom_emoji_id": "123"}]
         self.assertEqual(_handle(reaction), (False, []))
+
+
+class NoDeleteRightTests(unittest.TestCase):
+    """Telegram refusing the bot ("message can't be deleted": the bot has no right to
+    delete) -- what took ✍️ away without a trace in the log."""
+
+    def setUp(self):
+        async def resolve_chat(client, chat_ref):
+            return chat_ref
+
+        patcher = patch.object(bot_listener, "resolve_chat", resolve_chat)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _handle(self, userbot):
+        api = FakeApi(delete_error="Bad Request: message can't be deleted")
+        result = asyncio.run(bot_listener.handle_moderator_reaction(
+            api, CFG, _reaction(), log=lambda *_: None, telethon_client=userbot,
+        ))
+        return result, api
+
+    def test_the_userbot_deletes_it_instead_and_nobody_is_told(self):
+        userbot = FakeUserbot()
+        result, api = self._handle(userbot)
+        self.assertTrue(result)
+        self.assertEqual(userbot.deleted, [("-1001234", [77])])
+        self.assertEqual(api.sent, [])
+
+    def test_when_nobody_can_the_moderator_is_told_why_in_the_dm(self):
+        result, api = self._handle(FakeUserbot(can_delete=False))
+        self.assertFalse(result)
+        self.assertEqual(len(api.sent), 1)
+        chat_id, text = api.sent[0]
+        self.assertEqual(chat_id, 1)  # the moderator's own id: the DM, not the chat
+        self.assertIn("message can't be deleted", text)
+        self.assertIn("Удаление сообщений", text)
+
+    def test_without_a_userbot_the_moderator_is_told_too(self):
+        result, api = self._handle(None)
+        self.assertFalse(result)
+        self.assertEqual([chat_id for chat_id, _ in api.sent], [1])
 
 
 class DispatchTests(unittest.TestCase):
