@@ -14553,6 +14553,48 @@ async def _mute_member(api: TelegramBotAPI, chat_id, target: dict, where: str, l
     return True, f"🔇 Мут: {label} {where} -- ни сообщений, ни медиа.{hint}", public
 
 
+async def _delete_owner_command(api: TelegramBotAPI, telethon_client, message: dict, command: str,
+                                log=print) -> bool:
+    """The owner's /mutebot in the group, deleted. True when it is gone.
+
+    The bot deletes it when it has the right to ("Удаление сообщений" -- a separate
+    switch from the right to restrict, so a bot can mute and still not delete). Else the
+    userbot tries: it can delete its own account's messages, and anybody's as an admin.
+    Else the owner is told why in the DM -- never in the chat -- and the log says so too."""
+    chat_id, message_id = (message.get("chat") or {}).get("id"), message.get("message_id")
+    error = await api.delete_message_or_error(chat_id, message_id)
+    if error is None:
+        return True
+    log(f"[mute] the bot could not delete {command} ({message_id}) in {chat_id}: {error}")
+    if telethon_client is not None:
+        try:
+            chat = await asyncio.wait_for(
+                resolve_chat(telethon_client, str(chat_id)), timeout=CHAT_RESOLVE_TIMEOUT_SECONDS,
+            )
+            affected = await asyncio.wait_for(
+                telethon_client.delete_messages(chat, [message_id]), timeout=CHAT_RESOLVE_TIMEOUT_SECONDS,
+            )
+            if sum(getattr(a, "pts_count", 0) or 0 for a in (affected or [])) > 0:
+                log(f"[mute] the userbot deleted {command} ({message_id}) in {chat_id}")
+                return True
+            log(f"[mute] the userbot deleted nothing either in {chat_id}")
+        except Exception as e:  # noqa: BLE001
+            log(f"[mute] the userbot could not delete it either: {e!r}")
+    owner_id = (message.get("from") or {}).get("id")
+    if owner_id is not None:
+        try:
+            await api.send_message(
+                owner_id,
+                f"Не смог удалить твою команду {command} в чате.\n"
+                f"Telegram ответил: {error}\n"
+                "Дай боту в настройках чата право администратора «Удаление сообщений».",
+                parse_mode=None,
+            )
+        except Exception as e:  # noqa: BLE001 -- the owner never opened the DM
+            log(f"[mute] could not tell the owner in the DM: {e}")
+    return False
+
+
 async def _mute_in_chat(api: TelegramBotAPI, chat_id, target: dict, lift: bool = False,
                         reply_to: int | None = None, log=print) -> None:
     """/mutebot (or /unmutebot) typed in the group itself, whose command is already gone:
@@ -14606,7 +14648,7 @@ async def handle_ban_command(api: TelegramBotAPI, telethon_client, message: dict
     if mute and not private:
         # The owner's command goes at once, before anything is looked up: the chat sees
         # the verdict and nothing else.
-        await api.delete_message(chat["id"], message.get("message_id"))
+        await _delete_owner_command(api, telethon_client, message, command, log=log)
 
     if private:
         chat_id = (

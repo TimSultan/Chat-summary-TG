@@ -23,11 +23,12 @@ TARGET_ID = 555
 
 
 class FakeApi:
-    def __init__(self, member=None, ban_error=None, restrict_error=None):
+    def __init__(self, member=None, ban_error=None, restrict_error=None, delete_error=None):
         self.sent, self.edits, self.answered = [], [], []
         self.banned, self.unbanned, self.deleted = [], [], []
         self.restricted = []
         self.restrict_error = restrict_error
+        self.delete_error = delete_error
         self.member = member if member is not None else {
             "status": "member", "user": {"id": TARGET_ID, "first_name": "Павел", "username": "Alecsiel"},
         }
@@ -58,6 +59,12 @@ class FakeApi:
     async def delete_message(self, chat_id, message_id):
         self.deleted.append((chat_id, message_id))
 
+    async def delete_message_or_error(self, chat_id, message_id):
+        if self.delete_error:
+            return self.delete_error
+        self.deleted.append((chat_id, message_id))
+        return None
+
     async def answer_callback_query(self, callback_id, text=None):
         self.answered.append(text)
 
@@ -77,10 +84,17 @@ class FakeTelethon:
     """The userbot: get_entity for @usernames, iter_participants for the member search
     (and, with a filter, the banned list)."""
 
-    def __init__(self, entity=None, members=(), banned=()):
+    def __init__(self, entity=None, members=(), banned=(), can_delete=True):
         self.entity = entity
         self.members, self.banned_members = list(members), list(banned)
         self.searches = []
+        self.can_delete, self.deleted = can_delete, []
+
+    async def delete_messages(self, chat, message_ids):
+        if not self.can_delete:
+            return [SimpleNamespace(pts=1, pts_count=0)]
+        self.deleted.append((chat, list(message_ids)))
+        return [SimpleNamespace(pts=1, pts_count=len(message_ids))]
 
     async def get_entity(self, username):
         if self.entity is None:
@@ -485,6 +499,26 @@ class MuteCommandTests(ChatFixture, unittest.TestCase):
         api = self._command("/mutebot @Alecsiel", sender=STRANGER, chat_id=2)
         self.assertEqual(api.restricted, [])
         self.assertIn("только для владельца", api.sent[-1]["text"])
+
+    def test_when_the_bot_may_not_delete_the_userbot_deletes_the_command(self):
+        target = {"id": COURTNEY_ID, "first_name": "Courtney"}
+        api = FakeApi(member={"status": "member", "user": target}, delete_error="message can't be deleted")
+        telethon = FakeTelethon()
+        self._command("/mutebot", api=api, telethon=telethon, chat_id=GROUP, reply_to=target)
+        self.assertEqual(telethon.deleted, [(str(GROUP), [7])])
+        self.assertEqual(api.restricted, [(GROUP, COURTNEY_ID, True)])
+        self.assertEqual([(m["chat_id"], m["text"]) for m in api.sent], [(GROUP, "Молчать, бот ебаный")])
+
+    def test_when_nobody_can_delete_it_the_owner_is_told_why_in_the_dm_not_the_chat(self):
+        target = {"id": COURTNEY_ID, "first_name": "Courtney"}
+        api = FakeApi(member={"status": "member", "user": target}, delete_error="message can't be deleted")
+        self._command("/mutebot", api=api, telethon=FakeTelethon(can_delete=False), chat_id=GROUP, reply_to=target)
+        self.assertEqual(api.restricted, [(GROUP, COURTNEY_ID, True)])
+        dm = [m for m in api.sent if m["chat_id"] == OWNER["id"]]
+        self.assertEqual(len(dm), 1)
+        self.assertIn("message can't be deleted", dm[0]["text"])
+        self.assertIn("Удаление сообщений", dm[0]["text"])
+        self.assertEqual([m["text"] for m in api.sent if m["chat_id"] == GROUP], ["Молчать, бот ебаный"])
 
     def test_an_administrator_is_not_muted_and_the_chat_is_told_why(self):
         target = {"id": TARGET_ID, "first_name": "Админ"}

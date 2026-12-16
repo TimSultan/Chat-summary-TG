@@ -446,6 +446,15 @@ class TelegramBotAPI:
         except ChatSummaryError:
             pass  # best-effort: already deleted, too old (>48h), or lacking rights
 
+    async def delete_message_or_error(self, chat_id, message_id: int) -> str | None:
+        """delete_message that says why it failed: None when deleted, else Telegram's
+        reason -- for a caller that must not fail silently (bot_listener's /mutebot)."""
+        try:
+            await self._call("deleteMessage", chat_id=chat_id, message_id=message_id)
+        except ChatSummaryError as e:
+            return str(e)
+        return None
+
     async def send_chat_action(self, chat_id, action: str = "typing") -> None:
         """Shows the "typing…" indicator -- and, deliberately, is the one call here that
         does NOT swallow its error. It doubles as a free reachability probe: Telegram
