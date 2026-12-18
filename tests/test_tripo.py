@@ -553,6 +553,20 @@ class TripoBotTests(AsyncTestCase):
         self.assertEqual(self.api.sent[-1]["text"], bot_listener.TRIPO_OWNER_ONLY)
         self.assertEqual(tripo.balance(STRANGER["id"]), 0)
 
+    async def test_a_chat_admin_or_a_delegate_does_not_grant_either(self):
+        """Only the owner: being a chat administrator, or a hardcoded delegate of the
+        management commands, spends nobody's Tripo money."""
+        async def everybody_is_admin(*args, **kwargs):
+            return True
+
+        delegates = bot_listener.PRIVILEGED_MANAGEMENT_USERNAMES | {"someone"}
+        with patch.object(bot_listener, "_is_chat_admin", everybody_is_admin), \
+                patch.object(bot_listener, "_is_chat_admin_or_privileged", everybody_is_admin), \
+                patch.object(bot_listener, "PRIVILEGED_MANAGEMENT_USERNAMES", delegates):
+            await self.credits_command("/tripocredits @someone 5", sender=STRANGER)
+        self.assertEqual(self.api.sent[-1]["text"], bot_listener.TRIPO_OWNER_ONLY)
+        self.assertEqual(tripo.balance(STRANGER["id"]), 0)
+
     async def test_a_grant_to_somebody_unknown_waits_for_their_first_tripo(self):
         await self.credits_command("/tripocredits @Someone 3")
         self.assertIn("дождутся", self.api.sent[-1]["text"])

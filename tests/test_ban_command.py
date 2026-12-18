@@ -16,6 +16,7 @@ import stats
 
 OWNER = {"id": 1, "username": "Sultan_Kembayev", "first_name": "Султан"}
 STRANGER = {"id": 2, "username": "someone", "first_name": "Кто-то"}
+ADMIN = {"id": 3, "username": "chat_admin", "first_name": "Админ"}
 DM = 1
 MAIN_CHAT = -1001234567890
 GROUP = -1009876543210
@@ -23,8 +24,10 @@ TARGET_ID = 555
 
 
 class FakeApi:
-    def __init__(self, member=None, ban_error=None, restrict_error=None, delete_error=None):
+    def __init__(self, member=None, ban_error=None, restrict_error=None, delete_error=None, admins=None):
         self.sent, self.edits, self.answered = [], [], []
+        # chat id -> the user ids getChatAdministrators names there
+        self.admins = admins or {}
         self.banned, self.unbanned, self.deleted = [], [], []
         self.restricted = []
         self.restrict_error = restrict_error
@@ -42,6 +45,9 @@ class FakeApi:
 
     async def get_chat_member(self, chat_id, user_id):
         return self.member
+
+    async def get_chat_administrators(self, chat_id):
+        return [{"status": "administrator", "user": {"id": i}} for i in self.admins.get(chat_id, ())]
 
     async def ban_chat_member(self, chat_id, user_id):
         if self.ban_error:
@@ -202,7 +208,7 @@ class BanCommandTests(ChatFixture, unittest.TestCase):
         api = self._command(f"/banuser {TARGET_ID}")
         self._tap(api, self._buttons(api)[0], sender=STRANGER)
         self.assertEqual(api.banned, [])
-        self.assertIn("только для владельца", api.answered[-1])
+        self.assertIn("только для администраторов", api.answered[-1])
 
     def test_anybody_else_typing_it_in_a_group_gets_a_joke_and_bans_nobody(self):
         api = self._command("/banuser @Alecsiel", sender=STRANGER, chat_id=GROUP)
@@ -231,7 +237,7 @@ class BanCommandTests(ChatFixture, unittest.TestCase):
 
     def test_anybody_else_typing_it_in_the_dm_is_told_no(self):
         api = self._command("/banuser @Alecsiel", sender=STRANGER, chat_id=2)
-        self.assertIn("только для владельца", api.sent[-1]["text"])
+        self.assertIn("только для администраторов", api.sent[-1]["text"])
 
     def test_in_reply_in_a_group_it_bans_at_once_deletes_the_command_and_tells_the_chat(self):
         target = {"id": COURTNEY_ID, "first_name": "Courtney", "last_name": "Hernandez"}
@@ -424,6 +430,61 @@ MUTED = {"status": "restricted", "user": {"id": TARGET_ID, "first_name": "Пав
          **{name: False for name in bot_listener.SEND_PERMISSIONS}}
 
 
+class ChatAdminTests(ChatFixture, unittest.TestCase):
+    """The chat's administrators may ban and mute as the owner does: in a group, those of
+    that group; from the DM, those of the main chat."""
+
+    def _run(self, text, api, mute=False, **message):
+        asyncio.run(bot_listener.handle_ban_command(
+            api, None, _message(text, sender=ADMIN, **message), text, "Chat", {},
+            unban=text.startswith((bot_listener.UNBAN_COMMAND, bot_listener.UNMUTE_COMMAND)),
+            mute=mute, log=lambda *_: None,
+        ))
+        return api
+
+    def test_a_group_admin_mutes_in_reply_like_the_owner(self):
+        target = {"id": COURTNEY_ID, "first_name": "Courtney"}
+        api = FakeApi(member={"status": "member", "user": target}, admins={GROUP: [ADMIN["id"]]})
+        self._run("/mutebot", api, mute=True, chat_id=GROUP, reply_to=target)
+        self.assertEqual(api.restricted, [(GROUP, COURTNEY_ID, True)])
+        self.assertEqual(api.deleted, [(GROUP, 7)])
+        self.assertEqual(api.sent[-1]["text"], "Молчать, бот ебаный")
+
+    def test_a_main_chat_admin_mutes_and_unmutes_from_the_dm(self):
+        api = self._run(f"/mutebot {TARGET_ID}", FakeApi(admins={MAIN_CHAT: [ADMIN["id"]]}), mute=True, chat_id=ADMIN["id"])
+        self.assertEqual(api.restricted, [(MAIN_CHAT, TARGET_ID, True)])
+        api = self._run(f"/unmutebot {TARGET_ID}", FakeApi(member=MUTED, admins={MAIN_CHAT: [ADMIN["id"]]}),
+                        mute=True, chat_id=ADMIN["id"])
+        self.assertEqual(api.restricted, [(MAIN_CHAT, TARGET_ID, False)])
+
+    def test_a_group_admin_bans_in_reply_at_once(self):
+        target = {"id": COURTNEY_ID, "first_name": "Courtney"}
+        api = FakeApi(member={"status": "member", "user": target}, admins={GROUP: [ADMIN["id"]]})
+        self._run("/banuser", api, chat_id=GROUP, reply_to=target)
+        self.assertEqual(api.banned, [(GROUP, COURTNEY_ID)])
+
+    def test_a_main_chat_admin_is_asked_and_their_own_tap_bans(self):
+        api = self._run(f"/banuser {TARGET_ID}", FakeApi(admins={MAIN_CHAT: [ADMIN["id"]]}), chat_id=ADMIN["id"])
+        self.assertIn("Забанить", api.sent[-1]["text"])
+        question = api.sent[-1]
+        ban_button = question["reply_markup"]["inline_keyboard"][0][0]
+        asyncio.run(bot_listener.handle_ban_callback(api, {
+            "id": "cb", "from": ADMIN, "data": ban_button["callback_data"],
+            "message": {"message_id": question["message_id"], "chat": {"id": question["chat_id"]},
+                        "text": question["text"]},
+        }, log=lambda *_: None))
+        self.assertEqual(api.banned, [(MAIN_CHAT, TARGET_ID)])
+
+    def test_an_admin_of_another_chat_is_still_nobody_here(self):
+        target = {"id": COURTNEY_ID, "first_name": "Courtney"}
+        api = FakeApi(member={"status": "member", "user": target}, admins={MAIN_CHAT: [ADMIN["id"]]})
+        self._run("/mutebot", api, mute=True, chat_id=GROUP, reply_to=target)
+        self.assertEqual((api.restricted, api.deleted, api.sent), ([], [], []))
+        api = self._run(f"/mutebot {TARGET_ID}", FakeApi(admins={GROUP: [ADMIN["id"]]}), mute=True, chat_id=ADMIN["id"])
+        self.assertEqual(api.restricted, [])
+        self.assertIn("только для администраторов", api.sent[-1]["text"])
+
+
 class MuteCommandTests(ChatFixture, unittest.TestCase):
     def _command(self, text, api=None, telethon=None, **message):
         api = api or FakeApi()
@@ -498,7 +559,7 @@ class MuteCommandTests(ChatFixture, unittest.TestCase):
             self.assertEqual((api.sent, api.restricted, api.deleted), ([], [], []))
         api = self._command("/mutebot @Alecsiel", sender=STRANGER, chat_id=2)
         self.assertEqual(api.restricted, [])
-        self.assertIn("только для владельца", api.sent[-1]["text"])
+        self.assertIn("только для администраторов", api.sent[-1]["text"])
 
     def test_when_the_bot_may_not_delete_the_userbot_deletes_the_command(self):
         target = {"id": COURTNEY_ID, "first_name": "Courtney"}

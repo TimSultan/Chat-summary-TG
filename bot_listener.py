@@ -510,13 +510,14 @@ REACTION_DELETE_USERNAMES = frozenset({"sultan_kembayev"})
 REACTION_DELETE_EMOJI = frozenset({"✍", "✍️"})
 
 # "/banuser @username" (or a name, for an account with no @username) bans somebody from
-# the main chat; "/unbanuser" lifts it. The owner's alone, kept apart from both lists
-# above for the same reason they are apart from each other.
+# the main chat; "/unbanuser" lifts it. For the owner (BAN_USERNAMES) and the chat's
+# administrators -- in a group, of that group; in the DM, of the main chat.
 BAN_COMMAND = "/banuser"
 UNBAN_COMMAND = "/unbanuser"
 # "/mutebot" takes the same targets as /banuser -- in reply to the person's message too --
 # and mutes instead: they stay in the chat and read, but cannot write or send any media
-# until "/unmutebot". The owner's alone as well (BAN_USERNAMES); anybody else gets silence.
+# until "/unmutebot". The owner and the chat's administrators, as /banuser; anybody else
+# gets silence.
 MUTE_COMMAND = "/mutebot"
 UNMUTE_COMMAND = "/unmutebot"
 # What the chat sees when somebody is muted there. The owner's command is deleted at once,
@@ -537,7 +538,7 @@ BAN_JOKES = (
     "🔨 {actor} достаёт банхаммер… и роняет его себе на ногу. {target} остаётся в чате.",
     "🚫 {target} отправлен(а) в бан… в баню. Пар хороший, возвращайся. 🧖",
     "⚖️ Суд рассмотрел иск {actor} против {target}. Приговор: нарисовать котика. В бане отказано.",
-    "🚫 Бан: {target}. Шутка. Банит здесь только владелец, а {actor} -- только мечтает.",
+    "🚫 Бан: {target}. Шутка. Банят здесь только админы, а {actor} -- только мечтает.",
 )
 # One joke per person per chat this often; more is ignored, so it cannot flood the chat.
 BAN_JOKE_COOLDOWN_SECONDS = 60
@@ -3545,8 +3546,10 @@ _TRIPO_CHECKING: set[str] = set()
 def _tripo_is_owner(user: dict | None) -> bool:
     """The owner generates for free and is the only one who grants credits. A username
     check, not a chat-administrator one: being a chat admin spends nobody's Tripo money,
-    and nothing here should wait on the Telethon session."""
-    return _is_privileged_username(user)
+    and nothing here should wait on the Telethon session. BAN_USERNAMES is the owner;
+    PRIVILEGED_MANAGEMENT_USERNAMES is a delegate list that may grow, and a delegate must
+    not be able to hand out the owner's Tripo money."""
+    return _is_ban_owner(user)
 
 
 def _tripo_credits(flow: dict) -> int | None:
@@ -14218,12 +14221,35 @@ async def maybe_handle_pets_flow_message(
 #
 # "/unbanuser" lifts a ban without asking; a name is looked up among the banned.
 #
-# Anybody else typing /banuser in a group gets a fake ban as a joke (BAN_JOKES); nobody
-# is banned. In the DM they are told it is the owner's.
+# The owner and the chat's administrators only (_may_ban). Anybody else typing /banuser
+# in a group gets a fake ban as a joke (BAN_JOKES); nobody is banned. In the DM they are
+# told it is for administrators.
 
 
 def _is_ban_owner(user: dict | None) -> bool:
     return str((user or {}).get("username") or "").lstrip("@").lower() in BAN_USERNAMES
+
+
+BAN_REFUSAL = "Эта команда только для администраторов чата."
+
+
+async def _may_ban(api: TelegramBotAPI, telethon_client, actor: dict, chat: dict,
+                   home_chat_ref: str | None, known_chat_ids: dict, log=print) -> bool:
+    """Who may /banuser, /unbanuser, /mutebot and /unmutebot: the owner, or an
+    administrator of the chat it would act on -- the group it is typed in, or from the DM
+    the main chat. The owner first: a string compare, where the rest asks Telegram."""
+    if _is_ban_owner(actor):
+        return True
+    if not actor.get("id"):
+        return False
+    if chat.get("type") == "private":
+        chat_id = (
+            await _resolve_chat_id(telethon_client, home_chat_ref, known_chat_ids, log=log)
+            if home_chat_ref else None
+        )
+    else:
+        chat_id = chat.get("id")
+    return chat_id is not None and await _is_chat_admin(api, chat_id, actor["id"])
 
 
 def _ban_callback_data(action: str, chat_id, user_id) -> str:
@@ -14628,8 +14654,9 @@ async def handle_ban_command(api: TelegramBotAPI, telethon_client, message: dict
                              home_chat_ref: str | None, known_chat_ids: dict, unban: bool = False,
                              mute: bool = False, log=print) -> None:
     """/banuser and /unbanuser -- or, with mute, /mutebot and /unmutebot (unban then
-    lifts the mute). The owner only (BAN_USERNAMES); anybody else typing /banuser in a
-    group gets a fake ban as a joke (the other three: silence), in the DM one line.
+    lifts the mute). The owner and the chat's administrators (_may_ban); anybody else
+    typing /banuser in a group gets a fake ban as a joke (the other three: silence), in
+    the DM one line.
 
     A mute needs no confirmation, being undone by one command: it lands as soon as the
     person is known. Only a name that fits several people stops to ask -- by id in the
@@ -14648,9 +14675,9 @@ async def handle_ban_command(api: TelegramBotAPI, telethon_client, message: dict
         except Exception as e:  # noqa: BLE001
             log(f"[ban] failed to reply: {e}")
 
-    if not _is_ban_owner(actor):
+    if not await _may_ban(api, telethon_client, actor, chat, home_chat_ref, known_chat_ids, log=log):
         if private:
-            await reply("Эта команда только для владельца бота.")
+            await reply(BAN_REFUSAL)
         elif not unban and not mute:
             await _joke_ban(api, message, command_text, log=log)
         return
@@ -14816,15 +14843,17 @@ async def handle_ban_command(api: TelegramBotAPI, telethon_client, message: dict
 
 async def handle_ban_callback(api: TelegramBotAPI, callback: dict, log=print) -> None:
     """The buttons under a /banuser message: a person picked from a name search,
-    "🚫 Да, забанить" or "Отмена". The owner's taps only."""
+    "🚫 Да, забанить" or "Отмена". Taps by the owner or an administrator of the chat the
+    ban is for (named in the button) only."""
     parsed = _parse_ban_callback(callback.get("data"))
     if parsed is None:
         await api.answer_callback_query(callback["id"])
         return
     action, chat_id, user_id = parsed
     clicker = callback.get("from") or {}
-    if not _is_ban_owner(clicker):
-        await api.answer_callback_query(callback["id"], text="Это только для владельца бота.")
+    if not _is_ban_owner(clicker) and not (
+            clicker.get("id") and await _is_chat_admin(api, chat_id, clicker["id"])):
+        await api.answer_callback_query(callback["id"], text="Это только для администраторов чата.")
         return
     await api.answer_callback_query(callback["id"])
     message = callback.get("message") or {}
